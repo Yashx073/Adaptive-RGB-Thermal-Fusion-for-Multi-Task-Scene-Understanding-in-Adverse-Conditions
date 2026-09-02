@@ -1,37 +1,5 @@
 # FLIR ADAS v2 Dataset (extracted - too large for git)
-# Large dataset files
-# =========================
-# Dataset - do not commit
-# =========================
-
-images_rgb_train/
-images_rgb_val/
-images_thermal_train/
-images_thermal_val/
-
-video_rgb_test/data/
-video_rgb_test/analyticsData/
-
-video_thermal_test/data/
-video_thermal_test/analyticsData/
-
-# Large dataset metadata
-video_rgb_test/coco.json
-video_rgb_test/index.json
-
-video_thermal_test/coco.json
-video_thermal_test/index.json
-
-# Dataset archives
-*.zip
-*.zip.*
-
-# Generated samples
-sample_rgb_thermal_pair.png
-
-# Dataset archive files
-*.zip
-*.zip.*
+dataset/
 
 # Original downloaded archive files
 FLIR_ADAS_v2.zip

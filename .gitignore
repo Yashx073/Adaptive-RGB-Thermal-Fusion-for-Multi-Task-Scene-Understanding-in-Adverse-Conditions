@@ -1,9 +1,13 @@
 # FLIR ADAS v2 Dataset (extracted - too large for git)
-dataset/
+Teledyne FLIR ADAS Dataset/
 
 # Original downloaded archive files
-FLIR_ADAS_v2.zip
-FLIR_ADAS_v2.zip.*
+Teledyne FLIR ADAS Dataset.zip
+Teledyne FLIR ADAS Dataset.zip.*
+
+# Phase 0/1 generated outputs (reproducible; do not commit)
+data/
+outputs/
 
 # Python cache
 __pycache__/

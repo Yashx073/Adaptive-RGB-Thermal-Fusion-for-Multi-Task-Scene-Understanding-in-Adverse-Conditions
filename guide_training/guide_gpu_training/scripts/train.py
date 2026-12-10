@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""scripts/train.py — local & general training entrypoint.
+
+Runs a single experiment (E1-E6) on the paired FLIR splits (or single-modality
+for E1/E2) with the unified Trainer (AMP, grad accumulation, optional DDP,
+CSV + TensorBoard, time-budget auto-stop, --resume).
+"""
+from __future__ import annotations
+
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import argparse
+import json
+from pathlib import Path
+
+import yaml
+from itertools import islice
+from src.data.supervision import AnnotatedPairs, WEATHER
+from src.data.m3fd_dataset import M3FDDataset
+from src.data.mixed_dataset import MixedPairs
+from src.data.corruptions import corrupt_sample
+
+import torch
+from torch.optim import AdamW
+from torch.optim.lr_scheduler import CosineAnnealingLR, ReduceLROnPlateau
+
+from src.data.flir_dataset import FLIRDataset
+from src.data.transforms import TransformPipeline
+from src.data.dataloader import make_dataloader
+from src.models.adaptive_rgbt_model import build_model
+from src.losses.multitask_loss import MultiTaskLoss
+from src.engine.trainer import Trainer
+
+THERMAL_STATS = "data/thermal_stats.json"
+
+
+class _Wrap(torch.utils.data.Dataset):
+    def __init__(self, base, tf, synthetic_conditions=False):
+        self.synthetic_conditions = synthetic_conditions
+        self.base = base
+        self.tf = tf
+        self.split = getattr(base, "split", "train")
+    def __len__(self):
+        return len(self.base)
+    def __getitem__(self, i):
+        sample = self.base[i]
+        if self.synthetic_conditions:
+            settings = [(None, None), ("darkness", None), ("fog", None),
+                        (None, "contrast_compress"), ("fog", "contrast_compress")]
+            rgb, thermal = settings[i % len(settings)]
+            sample = corrupt_sample(sample, rgb, thermal, seed=i)
+        return self.tf(sample)
+
+
+class _Limited:
+    def __init__(self, loader, max_batches):
+        self.sampler = loader.sampler
+        self.loader = loader
+        self.max_batches = max_batches
+    def __iter__(self):
+        return islice(self.loader, self.max_batches)
+    def __len__(self):
+        return min(len(self.loader), self.max_batches)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Train an E1-E6 experiment")
+    ap.add_argument("--exp", required=True, choices=["E1","E2","E3","E4","E5","E6"])
+    ap.add_argument("--paths-config", default="configs/dataset.yaml")
+    ap.add_argument("--profile", choices=("local", "kaggle"), default="local")
+    ap.add_argument("--paired-baselines", action="store_true", help="Train unimodal FLIR controls on the paired split")
+    ap.add_argument("--flir-root")
+    ap.add_argument("--dataset", choices=("flir", "m3fd", "mixed"), default="flir")
+    ap.add_argument("--m3fd-root")
+    ap.add_argument("--kaist-root")
+    ap.add_argument("--pretrain-epochs", type=int, default=0, help="Optional RoadScene/TNO encoder pretraining")
+    ap.add_argument("--roadscene-root", default="datasets/roadscene")
+    ap.add_argument("--tno-root", default="datasets/tno")
+    ap.add_argument("--annotations", help="Audited labels keyed by adapter sample_id")
+    ap.add_argument("--audited-weather", action="store_true")
+    ap.add_argument("--init-checkpoint", help="Initialize matching weights for supervised adaptation")
+    ap.add_argument("--input-size", type=int, default=512)
+    ap.add_argument("--backbone", default="resnet18", choices=["resnet18","resnet34"])
+    ap.add_argument("--fpn-channels", type=int, default=64)
+    ap.add_argument("--epochs", type=int, default=3)
+    ap.add_argument("--dense-detection", action="store_true", help="Use center-sampled FCOS targets and validation-driven training")
+    ap.add_argument("--patience", type=int, default=25, help="Early stopping patience for dense detection (0 disables)")
+    ap.add_argument("--backbone-weights", choices=("imagenet", "random"), default="random")
+    ap.add_argument("--matched-budget", action="store_true", help="Limit mixed epochs to FLIR's training step budget")
+    ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--accum-steps", type=int, default=1)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--weight-decay", type=float, default=1e-4)
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--distributed", action="store_true")
+    ap.add_argument("--local-rank", type=int, default=int(os.environ.get("LOCAL_RANK", "0")))
+    ap.add_argument("--resume", default=None)
+    ap.add_argument("--output-dir", default="outputs/runs")
+    ap.add_argument("--time-budget-hours", type=float, default=11.2)
+    ap.add_argument("--no-time-limit", dest="time_budget_hours", action="store_const", const=None,
+                    help="Train through the requested epochs on a workstation")
+    ap.add_argument("--max-batches", type=int, default=None)
+    ap.add_argument("--lambda-cond", type=float, default=1.0)
+    ap.add_argument("--lambda-seg", type=float, default=0.0)
+    ap.add_argument("--lambda-gate", type=float, default=0.1)
+    ap.add_argument("--use-cross-attention", action="store_true", default=True)
+    ap.add_argument("--no-cross-attention", action="store_false", dest="use_cross_attention")
+    ap.add_argument("--use-residual", action="store_true", default=True)
+    ap.add_argument("--no-residual", action="store_false", dest="use_residual")
+    ap.add_argument("--fixed-ratio", type=float, default=0.5)
+    ap.add_argument("--enable-condition-head", action="store_true", default=False)
+    ap.add_argument("--no-condition-head", action="store_false", dest="enable_condition_head")
+    ap.add_argument("--enable-seg-head", action="store_true", default=False)
+    args = ap.parse_args()
+    if args.patience < 0:
+        ap.error("--patience must be nonnegative")
+
+    if args.init_checkpoint and args.resume:
+        ap.error("Choose either --init-checkpoint or --resume")
+    if args.pretrain_epochs < 0 or (args.pretrain_epochs and (args.distributed or args.init_checkpoint)):
+        ap.error("Use a nonnegative pretraining budget on a single workstation GPU with fresh initialization")
+    if args.lambda_seg > 0:
+        args.enable_seg_head = True
+    if args.enable_seg_head and args.lambda_seg <= 0:
+        args.lambda_seg = 1.0
+    if args.audited_weather:
+        args.enable_condition_head = True
+    if bool(args.annotations) != (args.enable_seg_head or args.audited_weather):
+        ap.error("Supply --annotations with --enable-seg-head and/or --audited-weather")
+    paths = yaml.safe_load(Path(args.paths_config).read_text())[args.profile]
+    args.flir_root = args.flir_root or paths["flir"]
+    if args.dataset == "mixed" and args.exp not in ("E4", "E5", "E6"):
+        ap.error("Mixed training supports paired E4, E5 and E6")
+
+    device = "cuda" if (args.device == "cuda" and torch.cuda.is_available()) else "cpu"
+    if args.device == "cuda" and not torch.cuda.is_available():
+        print("[train] CUDA not available; falling back to CPU")
+
+    if args.enable_condition_head and args.exp in ("E1", "E2"):
+        ap.error("Synthetic condition training requires paired inputs")
+    if args.distributed:
+        if device == "cuda":
+            torch.cuda.set_device(args.local_rank)
+        torch.distributed.init_process_group("nccl" if device == "cuda" else "gloo")
+    if min(args.batch_size, args.epochs, args.accum_steps, args.max_batches or 1) < 1 or args.max_batches == 0:
+        ap.error("Batch size, epoch count and step limits must be positive")
+    torch.manual_seed(args.seed)
+    if args.resume and not os.path.isfile(args.resume):
+        raise FileNotFoundError(args.resume)
+    with open(THERMAL_STATS) as f:
+        stats = json.load(f)
+    tmean, tstd = stats["mean"], stats["std"]
+
+    mode = "paired" if args.exp in ("E3","E4","E5","E6") else \
+           ("rgb_only" if args.exp == "E1" else "thermal_only")
+
+    if args.paired_baselines:
+        mode = "paired"
+
+    split_counts = {}
+    def make_split(split):
+        if args.dataset == "mixed":
+            roots = {name: getattr(args, name + "_root") or paths[name] for name in ("flir", "m3fd", "kaist")}
+            ds = MixedPairs(roots, split, args.input_size)
+            split_counts[split] = ds.source_sizes
+            print(f"{split} paired samples: {ds.source_sizes}", flush=True)
+        elif args.dataset == "m3fd":
+            root = args.m3fd_root or paths["m3fd"]
+            ds = M3FDDataset(root, split=split, input_size=args.input_size, build_manifest=False)
+        else:
+            ds = FLIRDataset(args.flir_root, mode=mode, split=split, input_size=args.input_size)
+        if args.annotations:
+            ds = AnnotatedPairs(ds, args.annotations, masks=args.enable_seg_head, weather=args.audited_weather,
+                                labelled_only=args.dataset != "mixed")
+            for field, enabled in (("mask_path", args.enable_seg_head), ("weather", args.audited_weather)):
+                if enabled and not any(field in row for row in ds.labels.values()):
+                    ap.error(f"No reviewed {field} labels for {split}")
+        return ds
+
+    train_ds, val_ds = make_split("train"), make_split("val")
+    normalization = "by_bit_depth"
+    shared_transformer = True
+    weather_aware = args.exp in ("E5", "E6")
+    previous_state = None
+    if args.resume or args.init_checkpoint:
+        previous = torch.load(args.resume or args.init_checkpoint, map_location="cpu")
+        previous_state = {k.removeprefix("module."): v for k, v in previous["model"].items()}
+        normalization = previous.get("config", {}).get("thermal_normalization", "legacy")
+        # Architecture and regression units follow the checkpoint on resume/adaptation.
+        saved = previous.get("config", {})
+        args.dense_detection = saved.get("dense_detection", False)
+        shared_transformer = any(k.startswith("context.") for k in previous_state)
+        if args.resume:
+            if previous.get("config", {}).get("dataset", "flir") != args.dataset:
+                ap.error("Resume requires the same training datasets as the saved run")
+            args.backbone_weights = saved.get("backbone_weights", "random")
+            args.matched_budget = saved.get("matched_budget", True)
+            args.pretrain_epochs = previous.get("config", {}).get("pretrain_epochs", 0)
+            weather_aware = "weather_gate.rgb_mean" in previous_state or "feature_only_log_prior" in previous_state
+        elif args.exp == "E6":
+            normalization = "by_bit_depth"
+        if previous.get("config", {}).get("exp", args.exp) != args.exp:
+            ap.error("Checkpoint belongs to another experiment")
+        del previous
+    synthetic_conditions = args.enable_condition_head and not args.audited_weather
+    tf_train = TransformPipeline(args.input_size, "train",
+                                 thermal_mean=tmean, thermal_std=tstd, seed=args.seed, thermal_normalization=normalization)
+    tf_val = TransformPipeline(args.input_size, "val",
+                               thermal_mean=tmean, thermal_std=tstd, seed=args.seed, thermal_normalization=normalization)
+
+    train_loader, _ = make_dataloader(
+        _Wrap(train_ds, tf_train, synthetic_conditions), batch_size=args.batch_size, shuffle=True,
+        num_workers=0, distributed=args.distributed, seed=args.seed,
+        drop_last=False if args.dataset == "mixed" and args.dense_detection and not args.matched_budget else None)
+    val_loader, _ = make_dataloader(
+        _Wrap(val_ds, tf_val, synthetic_conditions), batch_size=args.batch_size, shuffle=False,
+        num_workers=0, distributed=False, seed=args.seed)
+
+    if not len(train_loader) or not len(val_loader):
+        raise ValueError("Empty training or validation loader. Check dataset root and batch size.")
+    if args.dataset == "mixed" and (not args.dense_detection or args.matched_budget):
+        # One shuffled pass is capped at the same step budget as the FLIR-only control.
+        workers = torch.distributed.get_world_size() if args.distributed else 1
+        steps = split_counts["train"]["flir"] // (workers * args.batch_size)
+        if steps < 1:
+            ap.error("Batch size exceeds the FLIR comparison epoch")
+        train_loader = _Limited(train_loader, steps)
+    if args.max_batches is not None:
+        train_loader = _Limited(train_loader, args.max_batches)
+        val_loader = _Limited(val_loader, max(1, args.max_batches // 2))
+
+    model = build_model(args.exp, num_classes=15, fpn_channels=args.fpn_channels,
+                        backbone=args.backbone, dense_detection=args.dense_detection,
+                        pretrained=args.backbone_weights == "imagenet" and previous_state is None,
+                        use_cross_attention=args.use_cross_attention,
+                        use_residual=args.use_residual,
+                        fixed_ratio=args.fixed_ratio,
+                        enable_condition_head=args.enable_condition_head,
+                        enable_seg_head=args.enable_seg_head, shared_transformer=shared_transformer,
+                        num_conditions=len(WEATHER) if args.audited_weather else 5,
+                        weather_aware=weather_aware, audited_weather=args.audited_weather).to(device)
+    if args.init_checkpoint:
+        # New supervision heads may have different output vocabularies.
+        current = model.state_dict()
+        compatible = {k: v for k, v in previous_state.items() if k in current and v.shape == current[k].shape}
+        required = {k for k in current if k != "feature_only_log_prior"
+                    and not k.startswith(("condition.", "seg.", "weather_gate."))}
+        if not required.issubset(compatible):
+            ap.error("Adaptation requires matching backbone, pyramid and fusion settings")
+        model.load_state_dict(compatible, strict=False)
+    del previous_state
+    if args.pretrain_epochs and not args.resume:
+        from copy import deepcopy
+        from src.engine.pair_pretraining import pretrain_encoders
+        pretrain_encoders(model, {"roadscene": args.roadscene_root, "tno": args.tno_root}, deepcopy(tf_train), device,
+                          args.pretrain_epochs, args.batch_size, args.lr, args.seed, args.max_batches)
+
+    if args.distributed:
+        from torch.nn.parallel import DistributedDataParallel as DDP
+        if device == "cuda":
+            model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
+        model = DDP(model, find_unused_parameters=True, device_ids=[args.local_rank] if device == "cuda" else None)
+
+    criterion = MultiTaskLoss(num_classes=15, lambda_cond=args.lambda_cond, dense_detection=args.dense_detection,
+                              lambda_seg=args.lambda_seg,
+                              lambda_gate=args.lambda_gate)
+    optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    scheduler = (ReduceLROnPlateau(optimizer, mode="min", factor=.5, patience=5, min_lr=1e-6)
+                 if args.dense_detection else CosineAnnealingLR(optimizer, T_max=args.epochs))
+
+    out_dir = os.path.join(args.output_dir, args.exp)
+    os.makedirs(out_dir, exist_ok=True)
+    # A one-batch smoke check can contain only background. AP then has no denominator.
+    smoke_check = args.max_batches == 1 and args.epochs == 1
+    select_by_ap = args.dense_detection and not (args.enable_condition_head or args.enable_seg_head or smoke_check)
+    if args.resume and args.dense_detection and saved["selection_metric"] != ("map50" if select_by_ap else "loss"):
+        ap.error("Use a fresh output directory when changing the validation checkpoint metric.")
+    config = dict(vars(args), selection_metric="map50" if select_by_ap else "loss",
+                  split_counts=split_counts, thermal_normalization=normalization, shared_transformer=shared_transformer,
+                  weather_aware=weather_aware,
+                  segmentation_supervision="indexed_masks" if args.enable_seg_head else None,
+                  condition_supervision="audited" if args.audited_weather else "synthetic" if synthetic_conditions else None)
+    if not args.distributed or torch.distributed.get_rank() == 0:
+        with open(os.path.join(out_dir, "config.json"), "w") as f:
+            json.dump(config, f, indent=2)
+
+    trainer = Trainer(model, train_loader, val_loader, optimizer, scheduler,
+                      criterion, device, out_dir, config,
+                      accum_steps=args.accum_steps,
+                      distributed=args.distributed,
+                      local_rank=args.local_rank,
+                      time_budget_hours=args.time_budget_hours,
+                      seed=args.seed)
+    try:
+        trainer.fit(args.epochs, resume_path=args.resume)
+    finally:
+        if args.distributed:
+            torch.distributed.destroy_process_group()
+
+
+if __name__ == "__main__":
+    main()

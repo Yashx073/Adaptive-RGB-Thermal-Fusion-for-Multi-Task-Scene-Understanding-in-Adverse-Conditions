@@ -1,0 +1,9 @@
+{
+  "mean": 0.11106537552519274,
+  "std": 0.005490653097199546,
+  "min": 0.0763408865491722,
+  "max": 0.18214694438086518,
+  "count": 3519938560,
+  "bit_depth": 16,
+  "source": "images_thermal_train/analyticsData (TIFF preferred, JPEG fallback)"
+}

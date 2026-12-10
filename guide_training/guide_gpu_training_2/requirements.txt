@@ -1,0 +1,13 @@
+torch
+torchvision
+numpy
+Pillow
+scipy
+PyYAML
+matplotlib
+# Topic 1 comparison detectors, local demo, logging and export
+ultralytics==8.3.253
+gradio>=5,<7
+tensorboard
+onnx
+onnxruntime

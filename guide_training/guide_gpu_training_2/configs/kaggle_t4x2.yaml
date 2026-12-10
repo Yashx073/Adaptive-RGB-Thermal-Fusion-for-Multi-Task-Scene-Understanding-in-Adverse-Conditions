@@ -1,0 +1,31 @@
+# Kaggle GPU T4 x2 pre-tuned configuration.
+# Change paths only to switch between Kaggle (/kaggle/input/...) and local RTX 3050.
+
+hardware:
+  batch_size_per_gpu: 8         # per worker, verify VRAM at the configured input size
+  gradient_accumulation_steps: 2
+
+# Kaggle session safety guards
+safety:
+  wall_clock_hours: 11.2        # clean exit before Kaggle's 12-hour hard kill
+  disk_guard_gb: 18.0           # <18 GB free in /kaggle/working triggers guard
+
+# Model
+model:
+  backbone: "resnet18"
+  fpn_channels: 128
+  input_size: 640
+  use_cross_attention: true
+  use_residual: true
+  enable_condition_head: false
+
+# Training
+train:
+  epochs: 50
+  lr: 1e-4
+  weight_decay: 1e-4
+  lambda_cond: 1.0
+  lambda_seg: 0.0
+  lambda_gate: 0.1
+  seed: 42
+

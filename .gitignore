@@ -1,5 +1,7 @@
 # FLIR ADAS v2 Dataset (extracted - too large for git)
 Teledyne FLIR ADAS Dataset/
+# External datasets (mounted locally, too large for git)
+datasets/
 
 # Original downloaded archive files
 Teledyne FLIR ADAS Dataset.zip
@@ -49,3 +51,13 @@ Thumbs.db
 # Large data files (optional - uncomment if needed)
 # *.json
 # !rgb_to_thermal_vid_map.json
+
+# Keep lightweight reproducible manifests & thermal stats tracked
+!data/
+data/*
+!data/manifest.csv
+!data/flir_paired_splits.csv
+!data/thermal_stats.json
+!data/labels/
+data/labels/*
+!data/labels/*.csv

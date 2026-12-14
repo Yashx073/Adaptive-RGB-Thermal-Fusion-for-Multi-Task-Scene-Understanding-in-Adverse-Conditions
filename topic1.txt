@@ -125,8 +125,6 @@ The project will include:
 
 ✔ Comparative Analysis
 
-Optional:
-
 • Weather Classification
 
 • Visibility Estimation

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate FLIR ADAS v2 pairing integrity and write docs/dataset_notes.md.
+"""Validate FLIR ADAS v2 pairing integrity and write outputs/flir_integrity.md.
 
 Checks (per AGENTS.md ground rules): both files exist, openable, dimensions /
 channels sane, annotations parse, class IDs valid, positive box size, no
@@ -31,7 +31,7 @@ SPLIT_FOLDERS = [
 ROOT = os.environ.get("FLIR_ROOT", "./Teledyne FLIR ADAS Dataset")
 MANIFEST = "data/manifest.csv"
 MAP_PATH = os.environ.get("PAIRING_MAP", "./rgb_to_thermal_vid_map.json")
-NOTES_OUT = "docs/dataset_notes.md"
+NOTES_OUT = os.environ.get("INTEGRITY_REPORT", "outputs/flir_integrity.md")
 SAMPLES_DIR = "outputs/phase1_samples"
 NUM_SAMPLES = 4
 
@@ -122,6 +122,7 @@ def main():
         fail("pairing map is not 1:1 (duplicate thermal targets)")
     counts["map_dup_vals"] = len(map_vals) - len(set(map_vals))
 
+    image_sizes = {}
     seen_paths = set()
     dup_paths = []
     for r in rows:
@@ -146,8 +147,9 @@ def main():
             fail(f"{p}: not openable ({e})")
             continue
 
+        image_sizes[p] = (w, h)
         if r["openable"] != "True":
-            fail(f"{p}: openable=True in manifest but PIL failed")
+            fail(f"{p}: manifest marks this readable image as unopenable")
 
         if w <= 0 or h <= 0:
             fail(f"{p}: degenerate size {w}x{h}")
@@ -218,13 +220,9 @@ def main():
             if rec is None:
                 continue
             anns = anns_by_id.get(rec["id"], [])
-            apath = os.path.join(ROOT, r["path"])
-            try:
-                with Image.open(apath) as im:
-                    im.load()
-                    w, h = im.size
-            except Exception:
+            if r["path"] not in image_sizes:
                 continue
+            w, h = image_sizes[r["path"]]
             for prob in box_checks(anns, w, h, f"{split}/{modality}/{r['file_name']}"):
                 fail(prob)
                 ann_problems += 1
@@ -255,6 +253,11 @@ def main():
     counts["test_rgb_unpaired"] = len(unpaired_test_rgb)
     for r in unpaired_test_rgb[:10]:
         fail(f"test RGB {r['file_name']} has no valid map pair (pair_ok={r['pair_ok']})")
+
+    expected = {name: os.path.join("video_thermal_test/data", target) for name, target in pair_map.items()}
+    recorded = {r["file_name"]: r["paired_with"] for r in test_rgb}
+    if recorded != expected:
+        fail("Test RGB manifest partners differ from rgb_to_thermal_vid_map.json")
 
     target_counter = Counter(pair_map.get(r["file_name"]) for r in test_rgb if r["pair_source"] == "map")
     thermal_targets = set(target_counter)
@@ -375,14 +378,13 @@ def main():
                  "(pair_0001..0004 RGB + thermal PNGs, boxes drawn from coco.json annotations).")
     lines.append("")
     lines.append("## 7. Conclusion")
-    lines.append("- Test split: 3749 RGB <-> 3749 thermal pairs confirmed via `rgb_to_thermal_vid_map.json`, "
-                 "all files present on both sides, bijective 1:1 mapping.")
+    lines.append(f"- Test inventory: {len(test_rgb)} RGB frames. Pair failures are listed above.")
     lines.append("- Train/val: independent single-modality collections; no pairing signal exists in this extract. "
                  "No pairs were invented (filenames never sorted/assumed).")
     status = "PASS" if not errors else "FAIL"
     lines.append(f"- Overall integrity: **{status}** ({len(errors)} errors, {len(warns)} warnings).")
 
-    os.makedirs(os.path.dirname(NOTES_OUT), exist_ok=True)
+    os.makedirs(os.path.dirname(NOTES_OUT) or ".", exist_ok=True)
     with open(NOTES_OUT, "w") as f:
         f.write("\n".join(lines) + "\n")
 

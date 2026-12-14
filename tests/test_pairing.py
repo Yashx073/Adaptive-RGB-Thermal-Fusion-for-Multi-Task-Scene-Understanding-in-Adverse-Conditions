@@ -5,6 +5,7 @@ integrity against the filesystem. FLIR root defaults to
 ./Teledyne FLIR ADAS Dataset; override with FLIR_ROOT (e.g. /kaggle/input/flir-adas).
 """
 import csv
+import json
 import os
 import re
 from PIL import Image
@@ -58,6 +59,9 @@ def test_test_split_fully_paired_by_map():
     assert test_th, "no test thermal rows"
     unpaired = [r for r in test_rgb if r["pair_source"] != "map" or r["pair_ok"] != "yes"]
     assert not unpaired, f"test RGB rows without valid pair: {len(unpaired)}"
+    with open(os.environ.get("PAIRING_MAP", "rgb_to_thermal_vid_map.json")) as f:
+        expected = json.load(f)
+    assert {r["file_name"]: os.path.basename(r["paired_with"]) for r in test_rgb} == expected
     # every paired thermal exists on disk
     for r in test_rgb:
         assert os.path.isfile(os.path.join(ROOT, r["paired_with"])), f"pair missing: {r['paired_with']}"

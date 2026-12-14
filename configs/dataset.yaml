@@ -1,0 +1,11 @@
+# Paths are relative to the repository unless absolute. CLI --*-dir takes precedence.
+local:
+  flir: "./Teledyne FLIR ADAS Dataset"
+  llvip: "datasets/LLVIP"
+  m3fd: "datasets/M3FD_Detection-001"
+  kaist: "datasets/kaist-cvpr15"
+kaggle:
+  flir: "/kaggle/input/flir-adas"
+  llvip: "/kaggle/input/llvip"
+  m3fd: "/kaggle/input/m3fd-detection"
+  kaist: "/kaggle/input/kaist"

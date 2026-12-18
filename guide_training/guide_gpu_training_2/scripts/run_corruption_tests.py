@@ -21,7 +21,7 @@ from src.data.flir_dataset import FLIRDataset
 from src.data.transforms import TransformPipeline
 from src.data.corruptions import corrupt_sample, RGB_WEATHER_EFFECTS, SEVERITY_LEVELS
 from src.data.dataloader import collate_fn
-from src.engine.checkpoint import inference_model
+from src.engine.checkpoint import inference_model, write_result_provenance
 from src.metrics.detection_metrics import evaluate_detections, detection_matches
 from src.metrics.calibration_metrics import ece
 from torch.utils.data import DataLoader
@@ -42,11 +42,14 @@ def main():
     ap.add_argument("--flir-root", default="./Teledyne FLIR ADAS Dataset")
     ap.add_argument("--input-size", type=int)
     ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--max-samples", type=int, default=16)
     ap.add_argument("--output-dir", default="outputs/corruption")
     ap.add_argument("--full", action="store_true", help="Use every held-out pair")
     args = ap.parse_args()
+    if args.num_workers < 0:
+        ap.error("--num-workers must be nonnegative")
 
     device = "cuda" if (args.device == "cuda" and torch.cuda.is_available()) else "cpu"
     model, config = inference_model(args.checkpoint, getattr(args, "exp", None), device)
@@ -103,7 +106,7 @@ def main():
         tc = None if th_corr == "none" else th_corr
         ds = _Wrap(base_ds, tf, rc, tc, severity, 7)
         loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False,
-                            num_workers=0, collate_fn=collate_fn)
+                            num_workers=args.num_workers, collate_fn=collate_fn)
 
         det_preds = []; det_gts = []
         ratios_r = []; ratios_t = []
@@ -145,6 +148,9 @@ def main():
             "mean_ratio_thermal": round(mean_ratio_t, 2),
             "ratio_shift_rgb": round(mean_ratio_r - clean_rgb, 2),
             "samples": n,
+            "checkpoint": args.checkpoint,
+            "source_commit": config.get("provenance", {}).get("source_commit"),
+            "taxonomy_version": config.get("provenance", {}).get("taxonomy_version"),
         })
         print(f"[E7] {label:22s} map@0.5={map05} "
               f"ratio RGB={mean_ratio_r:.1f}% Thermal={mean_ratio_t:.1f}% samples={n}")
@@ -153,6 +159,7 @@ def main():
     with open(csv_path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(results[0].keys()))
         w.writeheader(); w.writerows(results)
+    write_result_provenance(args.output_dir, config)
     print(f"[E7] results written to {csv_path}")
     print("[E7] DONE (sanity sweep; full metrics reserved for Kaggle)")
 

@@ -17,7 +17,7 @@ import numpy as np
 from src.data.flir_dataset import FLIRDataset
 from src.data.transforms import TransformPipeline
 from src.data.dataloader import collate_fn
-from src.engine.checkpoint import inference_model
+from src.engine.checkpoint import inference_model, write_result_provenance
 from src.data.corruptions import CONDITIONS
 from torch.utils.data import DataLoader
 
@@ -117,9 +117,13 @@ def main():
         "frames": n_frames, "elapsed_s": round(elapsed, 3), "fps": round(fps, 2),
         "mean_ratio_rgb": round(float(np.mean([t["ratio_rgb"] for t in timeline])), 2) if timeline else 0,
         "mean_ratio_thermal": round(float(np.mean([t["ratio_thermal"] for t in timeline])), 2) if timeline else 0,
+        "checkpoint": args.checkpoint,
+        "source_commit": config.get("provenance", {}).get("source_commit"),
+        "taxonomy_version": config.get("provenance", {}).get("taxonomy_version"),
     }
     with open(os.path.join(args.output_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
+    write_result_provenance(args.output_dir, config)
     print(json.dumps(summary, indent=2))
     print(f"[E10] timeline written to {csv_path}")
     print("[E10] DONE")

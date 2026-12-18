@@ -1,6 +1,6 @@
 # How to finish the RGB–thermal project
 
-**Start with two tasks in parallel.** Train the detection model on the paired FLIR data you already have. At the same time, obtain human-reviewed pixel masks for joint detection and segmentation. The current 16-sample checkpoint is ready for a guide demonstration. Its predictions on a few images are only a sanity check.
+**Start with two tasks in parallel.** Train the corrected-taxonomy detection model on the paired FLIR data you already have. At the same time, obtain human-reviewed pixel masks for joint detection and segmentation. The root-level 16-sample checkpoint is a legacy artifact and is not selected by the demo. Place a newly exported E6 checkpoint at `outputs/project_model.pt` after the fresh run.
 
 Run the commands below from the project root. Keep the original datasets, archives, pairing map, manifests and thermal statistics intact. Use a fresh output directory for each training run. The research scope is defined in [topic1.txt](topic1.txt).
 
@@ -10,7 +10,7 @@ On the guide's GPU PC, place the six datasets in the documented folders and run 
 
 - [ ] Open the [Kaggle notebook](notebooks/kaggle_runner.ipynb), select a GPU (T4 ×2 if available) and attach the extracted FLIR dataset and current project source through **Input → Add Input**. In the first code cell, set `FLIR_DIR` to the FLIR folder and `SOURCE` to the mounted `kaggle_source.zip` or its extracted project directory.
 - [ ] Set `EXP = "E6"`. For detection training, leave `ANNOTATIONS = None`, `SEMANTIC_MASKS = False` and `AUDITED_WEATHER = False`. Check the preflight output for **3,185 training, 338 validation and 226 test frames**, with disjoint videos. Use validation to select checkpoints and settings.
-- [ ] For a full run, use the training epoch budget in the Kaggle config and `MAX_STEPS = None`. Keep laptop training to one batch or the 16-sample sanity run. Save the notebook version with outputs. Download `outputs/project_model.pt` for inference and the E6 ZIP for its training log and resumable checkpoints. See the [Kaggle guide](docs/kaggle_training_guide.md).
+- [ ] For a full run, use the training epoch budget in the Kaggle config and `MAX_STEPS = None`. Keep laptop training to one batch or the 16-sample sanity run. Save the notebook version with outputs. Download the corrected `outputs/project_model.pt` for inference and the E6 ZIP for its training log and resumable checkpoints. See the [Kaggle guide](docs/kaggle_training_guide.md).
 
 ## 2. Prepare the missing supervision
 

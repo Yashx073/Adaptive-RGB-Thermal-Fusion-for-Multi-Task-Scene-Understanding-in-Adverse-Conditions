@@ -1,4 +1,8 @@
 # Canonical project class taxonomy + per-dataset mappings.
+# This taxonomy follows the 15 categories actually present in the local FLIR
+# annotations. IDs are stable across adapters, checkpoints, masks and reports.
+
+taxonomy_version: flir-active-15-v1
 #
 # FLIR ADAS v2 uses COCO 80 categories. For the detection experiments we operate on a
 # 15-class subset (classes actually present / relevant in FLIR ADAS v2 annotations),
@@ -11,49 +15,48 @@ canonical: &canonical
   1: bike
   2: car
   3: motor
-  4: airplane
-  5: bus
-  6: train
-  7: truck
-  8: boat
-  9: light
-  10: hydrant
-  11: sign
-  12: parking_meter
-  13: bench
-  14: bird
+  4: bus
+  5: train
+  6: truck
+  7: light
+  8: hydrant
+  9: sign
+  10: dog
+  11: skateboard
+  12: stroller
+  13: scooter
+  14: other_vehicle
 
 # FLIR ADAS v2 -> canonical project IDs (COCO category_id -> project id).
-# COCO category_id == FLIR class id (1..80). Only the 15 classes above are used.
+# These are the 15 category IDs used by the local FLIR train, validation and test annotations.
 flir:
   coco_to_project:
     1: 0   # person
     2: 1   # bike
     3: 2   # car
     4: 3   # motor
-    5: 4   # airplane
-    6: 5   # bus
-    7: 6   # train
-    8: 7   # truck
-    9: 8   # boat
-    10: 9  # light
-    11: 10 # hydrant
-    12: 11 # sign
-    13: 12 # parking_meter
-    14: 13 # bench
-    15: 14 # bird
+    6: 4   # bus
+    7: 5   # train
+    8: 6   # truck
+    10: 7  # light
+    11: 8  # hydrant
+    12: 9  # sign
+    17: 10 # dog
+    37: 11 # skateboard
+    73: 12 # stroller
+    75: 13 # scooter
+    79: 14 # other vehicle
   num_classes: 15
-  excluded_coco_ids: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]
-  notes: "Only classes present in FLIR ADAS v2 annotations are mapped. COCO ids 16-80 (cat, dog, deer, ..., license plate) are excluded."
+  notes: "Only categories present in the local FLIR annotations are mapped. All other COCO categories are excluded."
 
 # M3FD_Detection-001 (VOC XML) -> canonical project IDs.
 m3fd:
   name_to_project:
     People: 0   # person
     Car: 2      # car
-    Bus: 5
+    Bus: 4      # bus
     Motorcycle: 3
-    Truck: 7
+    Truck: 6     # truck
   num_classes: 5
   excluded_names: [Lamp]
   notes: "Lamp is excluded because it does not establish a traffic-light class."

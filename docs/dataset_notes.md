@@ -67,7 +67,7 @@ FLIR root: `./Teledyne FLIR ADAS Dataset`  |  pairing source: `rgb_to_thermal_vi
 - Pairs: 4200 Vis + 4200 Ir + 4200 annotations (filename-aligned `00000.png`..`04199.png`)
 - Native resolution: 1024x768 (width x height), depth 3
 - XML class counts across all 4,200 annotations: Car 18,296, People 11,477, Lamp 2,405, Truck 1,008, Bus 700 and Motorcycle 521.
-- Classes: mapped to FLIR taxonomy via `configs/class_mappings.yaml` (`People`->`person`, `Car`->`car`, etc.); excluded/unmapped classes listed there
+- Classes: mapped to `flir-active-15-v1` via `configs/class_mappings.yaml` (`People`->0, `Car`->2, `Motorcycle`->3, `Bus`->4, `Truck`->6); Lamp is excluded and source-aware classification masks exclude unsupported project classes
 - Use: E9 zero-shot + optional adaptation
 - Class mapping: explicit overlapping class mapping required; reported separately from FLIR
 

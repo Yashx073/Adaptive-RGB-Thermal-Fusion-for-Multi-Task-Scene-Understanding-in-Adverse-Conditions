@@ -13,9 +13,13 @@ from scripts.train import _Wrap
 from src.data.dataloader import make_dataloader
 from src.data.flir_dataset import FLIRDataset
 from src.data.transforms import TransformPipeline
-from src.engine.checkpoint import save_checkpoint, load_checkpoint
+from src.engine.checkpoint import (save_checkpoint, load_checkpoint, _source_commit,
+                                   write_result_provenance)
+from src.data.class_mapping import taxonomy_version
 from src.metrics.detection_metrics import evaluate_detections, precision_recall_f1
-from src.models.comparison import ComparisonDetector, METHODS
+
+
+METHODS = ("yolo-rgb", "yolo-thermal", "yolo-early", "yolo-mid", "yolo-late", "rtdetr")
 
 
 def main():
@@ -32,6 +36,8 @@ def main():
     parser.add_argument("--resume")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+    from src.models.comparison import ComparisonDetector
+
     if min(args.epochs, args.batch_size, args.num_workers + 1,
            args.max_batches if args.max_batches is not None else 1) < 1:
         parser.error("Epochs, batch size and step limits must be positive")
@@ -40,6 +46,9 @@ def main():
     if args.input_size % 32 or args.input_size < (160 if args.method == "rtdetr" else 64):
         parser.error("Use a multiple of 32, at least 160 for RT-DETR or 64 for YOLO")
     torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
+    import random
+    random.seed(args.seed)
     folder = Path(args.output_dir) / args.method
     ckpts = folder / "checkpoints"
     if (ckpts / "last.pt").exists() and not args.resume:
@@ -53,6 +62,16 @@ def main():
                                             seed=args.seed)
         if not len(loaders[split]):
             raise ValueError(f"Empty {split} loader")
+    run_config = vars(args).copy()
+    run_config.update(
+        split_counts={"flir": {split: len(loaders[split].dataset.base)
+                                for split in ("train", "val", "test")}},
+        split_definitions={
+            "flir": "sequence-aware split of the authoritative RGB-to-thermal video pairing map",
+        },
+        thermal_normalization="by_bit_depth",
+        selection_metric="loss",
+    )
     model = ComparisonDetector(args.method).to(args.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
     start, best = 1, float("inf")
@@ -78,9 +97,11 @@ def main():
             raise ValueError("Non-finite validation loss")
         improved = score < best
         best = min(score, best)
-        save_checkpoint(str(ckpts), model, optimizer, None, None, epoch, best, vars(args), args.seed, improved)
+        save_checkpoint(str(ckpts), model, optimizer, None, None, epoch, best,
+                        run_config, args.seed, improved)
         print(f"Epoch {epoch}, validation loss {score:.4f}", flush=True)
-    load_checkpoint(ckpts / "best.pt", model, map_location=args.device)
+    checkpoint = load_checkpoint(ckpts / "best.pt", model, map_location=args.device)
+    run_config["provenance"] = checkpoint.get("provenance")
     model.eval()
     preds, targets = [], []
     with torch.no_grad():
@@ -89,8 +110,11 @@ def main():
             targets.extend(dict(boxes=b, labels=l) for b, l in zip(batch["boxes"], batch["labels"]))
     result = evaluate_detections(preds, targets, 15, np.linspace(.5, .95, 10))
     result.update(precision_recall_f1(preds, targets, 15), method=args.method, dataset="flir", split="test",
-                  input_size=args.input_size, max_batches=args.max_batches, seed=args.seed)
+                  input_size=args.input_size, max_batches=args.max_batches, seed=args.seed,
+                  source_commit=_source_commit(), taxonomy_version=taxonomy_version(),
+                  provenance=checkpoint.get("provenance", {}))
     (folder / "flir_test_metrics.json").write_text(json.dumps(result, indent=2))
+    write_result_provenance(folder, run_config)
 
 
 if __name__ == "__main__":

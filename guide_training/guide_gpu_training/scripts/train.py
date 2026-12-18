@@ -12,12 +12,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import argparse
 import json
+import random
 from pathlib import Path
 
+import numpy as np
 import yaml
 from itertools import islice
 from src.data.supervision import AnnotatedPairs, WEATHER
 from src.data.m3fd_dataset import M3FDDataset
+from src.data.kaist_dataset import KAISTDataset
 from src.data.mixed_dataset import MixedPairs
 from src.data.corruptions import corrupt_sample
 
@@ -31,6 +34,7 @@ from src.data.dataloader import make_dataloader
 from src.models.adaptive_rgbt_model import build_model
 from src.losses.multitask_loss import MultiTaskLoss
 from src.engine.trainer import Trainer
+from src.engine.checkpoint import checkpoint_provenance
 
 THERMAL_STATS = "data/thermal_stats.json"
 
@@ -71,7 +75,7 @@ def main():
     ap.add_argument("--profile", choices=("local", "kaggle"), default="local")
     ap.add_argument("--paired-baselines", action="store_true", help="Train unimodal FLIR controls on the paired split")
     ap.add_argument("--flir-root")
-    ap.add_argument("--dataset", choices=("flir", "m3fd", "mixed"), default="flir")
+    ap.add_argument("--dataset", choices=("flir", "m3fd", "kaist", "mixed"), default="flir")
     ap.add_argument("--m3fd-root")
     ap.add_argument("--kaist-root")
     ap.add_argument("--pretrain-epochs", type=int, default=0, help="Optional RoadScene/TNO encoder pretraining")
@@ -90,6 +94,8 @@ def main():
     ap.add_argument("--matched-budget", action="store_true", help="Limit mixed epochs to FLIR's training step budget")
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--accum-steps", type=int, default=1)
+    ap.add_argument("--num-workers", type=int, default=2,
+                    help="Data-loader workers per process. Use 0 for constrained local checks.")
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--weight-decay", type=float, default=1e-4)
@@ -116,6 +122,8 @@ def main():
     args = ap.parse_args()
     if args.patience < 0:
         ap.error("--patience must be nonnegative")
+    if args.num_workers < 0:
+        ap.error("--num-workers must be nonnegative")
 
     if args.init_checkpoint and args.resume:
         ap.error("Choose either --init-checkpoint or --resume")
@@ -146,7 +154,11 @@ def main():
         torch.distributed.init_process_group("nccl" if device == "cuda" else "gloo")
     if min(args.batch_size, args.epochs, args.accum_steps, args.max_batches or 1) < 1 or args.max_batches == 0:
         ap.error("Batch size, epoch count and step limits must be positive")
+    random.seed(args.seed)
+    np.random.seed(args.seed)
     torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
     if args.resume and not os.path.isfile(args.resume):
         raise FileNotFoundError(args.resume)
     with open(THERMAL_STATS) as f:
@@ -169,8 +181,15 @@ def main():
         elif args.dataset == "m3fd":
             root = args.m3fd_root or paths["m3fd"]
             ds = M3FDDataset(root, split=split, input_size=args.input_size, build_manifest=False)
+        elif args.dataset == "kaist":
+            root = args.kaist_root or paths["kaist"]
+            ds = KAISTDataset(root, split=split, input_size=args.input_size,
+                              build_manifest=False, partition_train=split in ("train", "val"))
         else:
             ds = FLIRDataset(args.flir_root, mode=mode, split=split, input_size=args.input_size)
+        if args.dataset != "mixed":
+            split_counts[split] = {args.dataset: len(ds)}
+            print(f"{split} samples: {len(ds)} ({args.dataset})", flush=True)
         if args.annotations:
             ds = AnnotatedPairs(ds, args.annotations, masks=args.enable_seg_head, weather=args.audited_weather,
                                 labelled_only=args.dataset != "mixed")
@@ -212,11 +231,11 @@ def main():
 
     train_loader, _ = make_dataloader(
         _Wrap(train_ds, tf_train, synthetic_conditions), batch_size=args.batch_size, shuffle=True,
-        num_workers=0, distributed=args.distributed, seed=args.seed,
+        num_workers=args.num_workers, distributed=args.distributed, seed=args.seed,
         drop_last=False if args.dataset == "mixed" and args.dense_detection and not args.matched_budget else None)
     val_loader, _ = make_dataloader(
         _Wrap(val_ds, tf_val, synthetic_conditions), batch_size=args.batch_size, shuffle=False,
-        num_workers=0, distributed=False, seed=args.seed)
+        num_workers=args.num_workers, distributed=False, seed=args.seed)
 
     if not len(train_loader) or not len(val_loader):
         raise ValueError("Empty training or validation loader. Check dataset root and batch size.")
@@ -282,9 +301,18 @@ def main():
                   weather_aware=weather_aware,
                   segmentation_supervision="indexed_masks" if args.enable_seg_head else None,
                   condition_supervision="audited" if args.audited_weather else "synthetic" if synthetic_conditions else None)
+    config["split_definitions"] = {
+        "flir": "sequence-aware split of the authoritative RGB-to-thermal video pairing map",
+        "m3fd": "deterministic sorted filename split at 70/15/15",
+        "kaist": "train-all-20 video partition with a deterministic 15% validation video holdout",
+        "mixed": "the source-specific definitions above, concatenated per split",
+    }
+    config["provenance"] = checkpoint_provenance(config, args.seed)
     if not args.distributed or torch.distributed.get_rank() == 0:
         with open(os.path.join(out_dir, "config.json"), "w") as f:
             json.dump(config, f, indent=2)
+        with open(os.path.join(out_dir, "provenance.json"), "w") as f:
+            json.dump(config["provenance"], f, indent=2)
 
     trainer = Trainer(model, train_loader, val_loader, optimizer, scheduler,
                       criterion, device, out_dir, config,

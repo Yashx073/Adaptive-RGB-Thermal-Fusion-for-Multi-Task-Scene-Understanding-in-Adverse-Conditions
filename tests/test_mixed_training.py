@@ -41,6 +41,22 @@ def test_partial_label_focal_gradients():
         assert torch.all(logits.grad[1, 2] > 0)
 
 
+@pytest.mark.parametrize("annotated, unsupported", [
+    (list(range(14)), 14),
+    ([0, 2, 3, 4, 6], 1),
+    ([0], 2),
+])
+def test_source_class_mask_suppresses_unsupported_negative_gradients(annotated, unsupported):
+    cls = [torch.zeros(1, 15, 2, 2, requires_grad=True) for _ in range(3)]
+    box = [torch.ones(1, 4, 2, 2) for _ in cls]
+    cent = [torch.zeros(1, 1, 2, 2) for _ in cls]
+    target = {"boxes": torch.empty(0, 4), "labels": torch.empty(0, dtype=torch.long),
+              "annotated_classes": annotated}
+    loss, _ = DetectionLoss()(cls, box, cent, [target])
+    loss.backward()
+    assert all(torch.count_nonzero(logits.grad[:, unsupported]) == 0 for logits in cls)
+
+
 def test_review_directory_keeps_detection_only_images(tmp_path):
     from types import SimpleNamespace
     samples = [Sample(k, "visible", "ir", dataset=k) for k in ("flir", "kaist")]

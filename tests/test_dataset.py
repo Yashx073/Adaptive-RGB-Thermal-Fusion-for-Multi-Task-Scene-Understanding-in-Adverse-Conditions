@@ -16,9 +16,10 @@ STATS = "data/thermal_stats.json"
 SPLITS = "data/flir_paired_splits.csv"
 
 
-@pytest.fixture(scope="module")
-def paired_ds():
-    return FLIRDataset(FLIR_ROOT, mode="paired", split="train", input_size=512)
+@pytest.fixture
+def paired_ds(tmp_path):
+    return FLIRDataset(FLIR_ROOT, mode="paired", split="train", input_size=512,
+                       paired_splits_csv=str(tmp_path / "flir_paired_splits.csv"))
 
 
 def test_thermal_stats_exist():
@@ -37,8 +38,9 @@ def test_sequence_aware_split_no_overlap():
 
 def test_paired_splits_written(paired_ds):
     assert len(paired_ds) > 0, "paired train split empty"
-    assert os.path.isfile(SPLITS), "flir_paired_splits.csv not written"
-    with open(SPLITS) as f:
+    split_path = paired_ds.paired_splits_csv
+    assert os.path.isfile(split_path), "flir_paired_splits.csv not written"
+    with open(paired_ds.paired_splits_csv) as f:
         rows = list(csv.DictReader(f))
     splits = {r["split"] for r in rows}
     assert {"train", "val", "test"} <= splits

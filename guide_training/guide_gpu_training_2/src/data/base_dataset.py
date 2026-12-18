@@ -82,6 +82,9 @@ class RGBTBaseDataset(Dataset, ABC):
     def __getitem__(self, idx: int) -> Dict[str, Any]:
         s = self.get_sample(idx)
         out = s.to_dict()
+        annotated_classes = getattr(self, "annotated_classes", None)
+        if annotated_classes is not None:
+            out["annotated_classes"] = list(annotated_classes)
         if s.rgb_path:
             try:
                 out["rgb"] = Image.open(s.rgb_path).convert("RGB")

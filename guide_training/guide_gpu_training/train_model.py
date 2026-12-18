@@ -27,8 +27,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("--flir-root", type=Path, default=FLIR_ROOT,
                         help="Extracted FLIR ADAS v2 folder containing video_rgb_test and video_thermal_test")
-    parser.add_argument("--training-data", choices=("mixed", "flir"), default="mixed",
-                        help="Train on FLIR + M3FD Detection + KAIST, or select the FLIR-only control")
+    parser.add_argument("--training-data", choices=("mixed", "flir", "m3fd", "kaist"), default="mixed",
+                        help="Select mixed, FLIR-only, M3FD-only or KAIST-only detection training")
     parser.add_argument("--exp", choices=("E6", "E4"), default="E6", help="Adaptive model or fixed-fusion control")
     parser.add_argument("--m3fd-root", type=Path, default=M3FD_ROOT)
     parser.add_argument("--kaist-root", type=Path, default=KAIST_ROOT)
@@ -47,6 +47,8 @@ def main():
     parser.add_argument("--matched-budget", action="store_true", help="Limit each mixed epoch to the FLIR-only step count for controlled comparisons")
     parser.add_argument("--batch-size", type=int, default=2, help="Image pairs per GPU batch")
     parser.add_argument("--accum-steps", type=int, default=8, help="Batches per optimizer update")
+    parser.add_argument("--num-workers", type=int, default=2,
+                        help="Data-loader workers per GPU process")
     parser.add_argument("--input-size", type=int, default=640, help="Input side length in pixels")
     parser.add_argument("--resume", action="store_true", help="Continue the selected experiment in the output folder")
     parser.add_argument("--smoke-test", action="store_true", help="Run one training and one validation batch in a separate output folder by default")
@@ -65,8 +67,8 @@ def main():
         args.pretrain_epochs = 1 if args.all_datasets else 0
     if args.semantic_masks or args.audited_weather:
         args.annotations = args.annotations or LABELS_DIR
-    if min(args.epochs, args.batch_size, args.accum_steps) < 1 or args.input_size < 32:
-        parser.error("Use positive epochs, batch size and accumulation steps, and an input size of at least 32")
+    if min(args.epochs, args.batch_size, args.accum_steps) < 1 or args.input_size < 32 or args.num_workers < 0:
+        parser.error("Use positive epochs, batch size and accumulation steps, nonnegative workers, and an input size of at least 32")
     if args.pretrain_epochs < 0 or (args.pretrain_epochs and args.batch_size < 2):
         parser.error("Use nonnegative pretraining epochs and at least two pairs per contrastive batch")
     if args.patience < 0:
@@ -74,9 +76,10 @@ def main():
     if bool(args.annotations) != (args.semantic_masks or args.audited_weather):
         parser.error("Supply --annotations with --semantic-masks and/or --audited-weather")
     root = args.flir_root.expanduser().resolve()
-    for required in ("video_rgb_test/data", "video_rgb_test/coco.json", "video_thermal_test/data"):
-        if not (root / required).exists():
-            parser.error(f"Missing {root / required}. Set --flir-root to the extracted FLIR ADAS v2 folder.")
+    if args.training_data in ("mixed", "flir"):
+        for required in ("video_rgb_test/data", "video_rgb_test/coco.json", "video_thermal_test/data"):
+            if not (root / required).exists():
+                parser.error(f"Missing {root / required}. Set --flir-root to the extracted FLIR ADAS v2 folder.")
     if args.training_data == "mixed":
         for folder, markers, option in ((args.m3fd_root, ("Annotation", "Vis", "Ir"), "--m3fd-root"),
                                         (args.kaist_root, ("images", "annotations-xml-new", "imageSets/train-all-20.txt"), "--kaist-root")):
@@ -107,12 +110,17 @@ def main():
                "--device", "cuda", "--no-time-limit", "--dense-detection", "--patience", str(args.patience),
                "--backbone-weights", args.backbone_weights, "--flir-root", str(root), "--output-dir", str(output),
                "--fpn-channels", "128", "--input-size", str(args.input_size), "--batch-size", str(args.batch_size),
-               "--accum-steps", str(args.accum_steps), "--epochs", str(1 if args.smoke_test else args.epochs)]
+               "--accum-steps", str(args.accum_steps), "--num-workers", str(args.num_workers),
+               "--epochs", str(1 if args.smoke_test else args.epochs)]
     if args.matched_budget:
         command.append("--matched-budget")
     if args.training_data == "mixed":
         command.extend(["--m3fd-root", str(args.m3fd_root.expanduser().resolve()),
                         "--kaist-root", str(args.kaist_root.expanduser().resolve())])
+    elif args.training_data == "m3fd":
+        command.extend(["--m3fd-root", str(args.m3fd_root.expanduser().resolve())])
+    elif args.training_data == "kaist":
+        command.extend(["--kaist-root", str(args.kaist_root.expanduser().resolve())])
     if args.smoke_test:
         command.extend(["--max-batches", "1"])
     if args.pretrain_epochs:

@@ -1,0 +1,3 @@
+Canonical package source commit: ad87839a6a74ebbebb2895db159fc10b617f3d95
+Generated from the validated working tree. The working tree contained uncommitted changes when this marker was written.
+Taxonomy version: flir-active-15-v1

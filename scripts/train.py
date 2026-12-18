@@ -20,6 +20,7 @@ import yaml
 from itertools import islice
 from src.data.supervision import AnnotatedPairs, WEATHER
 from src.data.m3fd_dataset import M3FDDataset
+from src.data.kaist_dataset import KAISTDataset
 from src.data.mixed_dataset import MixedPairs
 from src.data.corruptions import corrupt_sample
 
@@ -33,6 +34,7 @@ from src.data.dataloader import make_dataloader
 from src.models.adaptive_rgbt_model import build_model
 from src.losses.multitask_loss import MultiTaskLoss
 from src.engine.trainer import Trainer
+from src.engine.checkpoint import checkpoint_provenance
 
 THERMAL_STATS = "data/thermal_stats.json"
 
@@ -73,7 +75,7 @@ def main():
     ap.add_argument("--profile", choices=("local", "kaggle"), default="local")
     ap.add_argument("--paired-baselines", action="store_true", help="Train unimodal FLIR controls on the paired split")
     ap.add_argument("--flir-root")
-    ap.add_argument("--dataset", choices=("flir", "m3fd", "mixed"), default="flir")
+    ap.add_argument("--dataset", choices=("flir", "m3fd", "kaist", "mixed"), default="flir")
     ap.add_argument("--m3fd-root")
     ap.add_argument("--kaist-root")
     ap.add_argument("--pretrain-epochs", type=int, default=0, help="Optional RoadScene/TNO encoder pretraining")
@@ -179,8 +181,15 @@ def main():
         elif args.dataset == "m3fd":
             root = args.m3fd_root or paths["m3fd"]
             ds = M3FDDataset(root, split=split, input_size=args.input_size, build_manifest=False)
+        elif args.dataset == "kaist":
+            root = args.kaist_root or paths["kaist"]
+            ds = KAISTDataset(root, split=split, input_size=args.input_size,
+                              build_manifest=False, partition_train=split in ("train", "val"))
         else:
             ds = FLIRDataset(args.flir_root, mode=mode, split=split, input_size=args.input_size)
+        if args.dataset != "mixed":
+            split_counts[split] = {args.dataset: len(ds)}
+            print(f"{split} samples: {len(ds)} ({args.dataset})", flush=True)
         if args.annotations:
             ds = AnnotatedPairs(ds, args.annotations, masks=args.enable_seg_head, weather=args.audited_weather,
                                 labelled_only=args.dataset != "mixed")
@@ -292,9 +301,18 @@ def main():
                   weather_aware=weather_aware,
                   segmentation_supervision="indexed_masks" if args.enable_seg_head else None,
                   condition_supervision="audited" if args.audited_weather else "synthetic" if synthetic_conditions else None)
+    config["split_definitions"] = {
+        "flir": "sequence-aware split of the authoritative RGB-to-thermal video pairing map",
+        "m3fd": "deterministic sorted filename split at 70/15/15",
+        "kaist": "train-all-20 video partition with a deterministic 15% validation video holdout",
+        "mixed": "the source-specific definitions above, concatenated per split",
+    }
+    config["provenance"] = checkpoint_provenance(config, args.seed)
     if not args.distributed or torch.distributed.get_rank() == 0:
         with open(os.path.join(out_dir, "config.json"), "w") as f:
             json.dump(config, f, indent=2)
+        with open(os.path.join(out_dir, "provenance.json"), "w") as f:
+            json.dump(config["provenance"], f, indent=2)
 
     trainer = Trainer(model, train_loader, val_loader, optimizer, scheduler,
                       criterion, device, out_dir, config,

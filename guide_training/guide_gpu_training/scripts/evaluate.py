@@ -17,7 +17,7 @@ import json
 import numpy as np
 import torch
 
-from src.engine.checkpoint import inference_model
+from src.engine.checkpoint import inference_model, result_provenance
 from src.metrics.detection_metrics import detection_matches
 from src.losses.multitask_loss import MultiTaskLoss
 from src.metrics.detection_metrics import evaluate_detections, precision_recall_f1
@@ -62,22 +62,26 @@ def main():
         ap.add_argument(f"--{dataset}-root")
     ap.add_argument("--input-size", type=int)
     ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--output-dir", default="outputs/eval")
     ap.add_argument("--max-batches", type=int, default=None)
     args = ap.parse_args()
+    if args.num_workers < 0:
+        ap.error("--num-workers must be nonnegative")
 
     device = "cuda" if (args.device == "cuda" and torch.cuda.is_available()) else "cpu"
     roots = yaml.safe_load(Path(args.paths_config).read_text())[args.profile]
     roots[args.dataset] = getattr(args, args.dataset + "_root") or roots[args.dataset]
     model, config = inference_model(args.checkpoint, args.exp, device)
     args.input_size = args.input_size or config.get("input_size", 512)
+    os.makedirs(args.output_dir, exist_ok=True)
     ds = _dataset_adapter(args.dataset, roots[args.dataset], args.split,
                           args.input_size, max_samples=args.max_batches * args.batch_size if args.max_batches else None)
 
     if not len(ds):
         raise ValueError(f"Empty {args.dataset} {args.split} split under {roots[args.dataset]}")
-    classes = sorted(set(ds.name_to_project.values())) if hasattr(ds, "name_to_project") else list(range(15))
+    classes = list(getattr(ds, "annotated_classes", range(15)))
 
     masks = config.get("segmentation_supervision") == "indexed_masks"
     audited_weather = config.get("condition_supervision") == "audited"
@@ -107,7 +111,7 @@ def main():
 
     from torch.utils.data import DataLoader
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False,
-                        num_workers=0, collate_fn=collate_fn)
+                        num_workers=args.num_workers, collate_fn=collate_fn)
 
     criterion = MultiTaskLoss(num_classes=15, dense_detection=config.get("dense_detection", False))
     det_preds = []; det_gts = []
@@ -151,6 +155,7 @@ def main():
               "exp": model.experiment, "input_size": args.input_size, "evaluated_classes": classes,
               "thermal_normalization": tf_eval.thermal_normalization,
               "mean_loss": total_loss / n, **metrics, **prf}
+    result["provenance"] = result_provenance(config)
     if confusion is not None:
         result["segmentation"] = segmentation_scores(confusion)
     if weather_logits:
@@ -184,10 +189,11 @@ def main():
         predicted = np.ones(len(scores), dtype=int)
         result["ece"] = ece(scores, predicted, correct)
         reliability_diagram(scores, predicted, correct, os.path.join(args.output_dir, "reliability.png"))
-    os.makedirs(args.output_dir, exist_ok=True)
     with open(os.path.join(args.output_dir, f"{args.dataset}_{args.split}_metrics.json"),
               "w") as f:
         json.dump(result, f, indent=2)
+    with open(os.path.join(args.output_dir, "provenance.json"), "w") as f:
+        json.dump(result["provenance"], f, indent=2)
     print(json.dumps({k: v for k, v in result.items() if k != "per_class_ap"},
                      indent=2))
 

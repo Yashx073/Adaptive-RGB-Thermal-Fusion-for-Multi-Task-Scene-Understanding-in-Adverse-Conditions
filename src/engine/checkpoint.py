@@ -1,12 +1,90 @@
 """Atomic checkpointing: best.pt + last.pt with full --resume support."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import subprocess
 import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 import torch
+
+from src.data.class_mapping import taxonomy_version
+
+
+def _source_commit() -> str:
+    root = Path(__file__).resolve().parents[2]
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        marker = root / "SOURCE_COMMIT.txt"
+        if marker.is_file():
+            for line in marker.read_text().splitlines():
+                if line.startswith("Canonical package source commit:"):
+                    return line.split(":", 1)[1].strip()
+        return "unknown"
+
+
+def checkpoint_provenance(config: dict, seed: int) -> dict:
+    """Return reproducibility metadata stored with every training checkpoint."""
+    props = torch.cuda.get_device_properties(0) if torch.cuda.is_available() else None
+    return {
+        "source_commit": _source_commit(),
+        "taxonomy_version": taxonomy_version(),
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "seed": int(seed),
+        "input_size": config.get("input_size"),
+        "batch_size": config.get("batch_size"),
+        "accum_steps": config.get("accum_steps"),
+        "epochs": config.get("epochs"),
+        "max_batches": config.get("max_batches"),
+        "dataset": config.get("dataset"),
+        "split_counts": config.get("split_counts"),
+        "thermal_normalization": config.get("thermal_normalization"),
+        "device": config.get("device"),
+        "training_budget": {
+            "epochs": config.get("epochs"),
+            "max_batches": config.get("max_batches"),
+            "time_budget_hours": config.get("time_budget_hours"),
+            "patience": config.get("patience"),
+            "selection_metric": config.get("selection_metric"),
+        },
+        "split_definitions": config.get("split_definitions"),
+        "hardware": {
+            "torch": str(torch.__version__),
+            "cuda": str(torch.version.cuda) if torch.version.cuda else None,
+            "gpu": torch.cuda.get_device_name(0) if props else None,
+            "gpu_memory_bytes": props.total_memory if props else None,
+        },
+    }
+
+
+def result_provenance(config: dict) -> dict:
+    """Return complete provenance for a result directory.
+
+    Training configs already contain the exact record stored in their
+    checkpoints. Standalone evaluation and comparison commands may receive a
+    smaller config, so fill the same schema from that config when needed.
+    """
+    saved = config.get("provenance")
+    if isinstance(saved, dict) and saved:
+        return dict(saved)
+    return checkpoint_provenance(config, int(config.get("seed", 42)))
+
+
+def write_result_provenance(output_dir, config: dict) -> dict:
+    """Write the reproducibility record shared by every result command."""
+    provenance = result_provenance(config)
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    return provenance
 
 
 def _atomic_save(state: Dict[str, Any], path: str):
@@ -56,6 +134,7 @@ def save_checkpoint(checkpoint_dir: str, model, optimizer, scheduler, scaler,
         "best_metric": best_metric,
         "config": config,
         "seed": seed,
+        "provenance": config.get("provenance") or checkpoint_provenance(config, seed),
     }
     if selection_state is not None:
         state["selection_state"] = selection_state
@@ -100,8 +179,11 @@ def export_project_model(best_path, destination):
                 "init_checkpoint", "annotations"):
         config.pop(key, None)
     config["exported_for_inference"] = True
+    config["canonical_checkpoint"] = True
+    config["provenance"] = checkpoint.get("provenance", config.get("provenance", checkpoint_provenance(config, checkpoint.get("seed", 0))))
     _atomic_save({"model": _model_state(checkpoint), "config": config,
-                  "epoch": checkpoint["epoch"], "best_metric": checkpoint["best_metric"]}, destination)
+                  "epoch": checkpoint["epoch"], "best_metric": checkpoint["best_metric"],
+                  "provenance": config["provenance"], "canonical_checkpoint": True}, destination)
 
 
 def inference_model(path=None, experiment=None, device="cpu"):

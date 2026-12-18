@@ -104,7 +104,10 @@ def make_dataloader(dataset, batch_size: int = 4, shuffle: bool = True,
         sampler=sampler,
         num_workers=num_workers,
         collate_fn=collate_fn,
-        pin_memory=torch.cuda.is_available(),
+        # PyTorch 2.10 deprecates the device argument used by its pinning
+        # worker. Leave pinning off until the supported baseline provides a
+        # stable device-neutral API.
+        pin_memory=False,
         drop_last=drop_last,
         persistent_workers=persistent_workers and num_workers > 0,
     )

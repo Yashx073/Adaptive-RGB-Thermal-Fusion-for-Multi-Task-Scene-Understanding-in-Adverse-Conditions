@@ -19,6 +19,7 @@ import yaml
 from PIL import Image
 
 from .base_dataset import RGBTBaseDataset, Sample
+from .class_mapping import source_classes
 
 CLASS_MAP_PATH = "configs/class_mappings.yaml"
 IMG_EXTS = (".jpg", ".jpeg", ".png", ".tif", ".tiff")
@@ -83,6 +84,7 @@ class KAISTDataset(RGBTBaseDataset):
         self.input_size = int(input_size)
         self.manifest_out = manifest_out
         self.name_to_project = _load_name_map("kaist")
+        self.annotated_classes = source_classes(self.name_to_project)
         self.exclude_occluded = exclude_occluded
         self.imageset = imageset
         self.max_samples = max_samples

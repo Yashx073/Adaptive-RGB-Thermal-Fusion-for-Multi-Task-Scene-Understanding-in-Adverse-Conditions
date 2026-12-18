@@ -21,7 +21,7 @@ from src.data.flir_dataset import FLIRDataset
 from src.data.transforms import TransformPipeline
 from src.data.corruptions import corrupt_sample, RGB_WEATHER_EFFECTS, SEVERITY_LEVELS
 from src.data.dataloader import collate_fn
-from src.engine.checkpoint import inference_model
+from src.engine.checkpoint import inference_model, write_result_provenance
 from src.metrics.detection_metrics import evaluate_detections, detection_matches
 from src.metrics.calibration_metrics import ece
 from torch.utils.data import DataLoader
@@ -148,6 +148,9 @@ def main():
             "mean_ratio_thermal": round(mean_ratio_t, 2),
             "ratio_shift_rgb": round(mean_ratio_r - clean_rgb, 2),
             "samples": n,
+            "checkpoint": args.checkpoint,
+            "source_commit": config.get("provenance", {}).get("source_commit"),
+            "taxonomy_version": config.get("provenance", {}).get("taxonomy_version"),
         })
         print(f"[E7] {label:22s} map@0.5={map05} "
               f"ratio RGB={mean_ratio_r:.1f}% Thermal={mean_ratio_t:.1f}% samples={n}")
@@ -156,6 +159,7 @@ def main():
     with open(csv_path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(results[0].keys()))
         w.writeheader(); w.writerows(results)
+    write_result_provenance(args.output_dir, config)
     print(f"[E7] results written to {csv_path}")
     print("[E7] DONE (sanity sweep; full metrics reserved for Kaggle)")
 

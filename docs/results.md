@@ -2,7 +2,7 @@
 
 ## Verified locally
 
-A boxed FLIR example runs through the guide demo with the 16-sample sanity checkpoint. One-batch runs exercised YOLO11 comparisons and RT-DETR, model updates, checkpoint selection and held-out inference. Generated semantic masks and scene labels exercised joint model training and evaluation. The exported joint graph was compared with PyTorch in ONNX Runtime. Fixture metrics and local sanity losses are excluded from benchmark results.
+A boxed FLIR example previously ran through the guide demo with a legacy sanity checkpoint. The demo now accepts the canonical `outputs/project_model.pt` export and does not auto-select root-level or intermediate checkpoints. One-batch runs exercised YOLO11 comparisons and RT-DETR, model updates, checkpoint selection and held-out inference. Generated semantic masks and scene labels exercised joint model training and evaluation. The exported joint graph was compared with PyTorch in ONNX Runtime. Fixture metrics and local sanity losses are excluded from benchmark results.
 
 ## Measurements outstanding
 

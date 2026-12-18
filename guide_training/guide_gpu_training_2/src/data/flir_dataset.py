@@ -28,6 +28,7 @@ import numpy as np
 from PIL import Image
 
 from .base_dataset import RGBTBaseDataset, Sample
+from .class_mapping import source_classes
 
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 FRAME_RE = re.compile(r"^video-([A-Za-z0-9]+)-frame-(\d+)-([A-Za-z0-9]+)\.jpg$", re.IGNORECASE)
@@ -230,6 +231,7 @@ class FLIRDataset(RGBTBaseDataset):
             cm = yaml.safe_load(f) or {}
         self.coco_to_project = {int(k): int(v) for k, v in
                                     (cm.get("flir", {}).get("coco_to_project", {}) or {}).items()}
+        self.annotated_classes = source_classes(self.coco_to_project)
 
         # Thermal normalization stats (training-split-only).
         if recompute_stats or not os.path.isfile(thermal_stats_path):

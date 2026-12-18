@@ -16,6 +16,7 @@ import yaml
 from PIL import Image
 
 from .base_dataset import RGBTBaseDataset, Sample
+from .class_mapping import source_classes
 
 CLASS_MAP_PATH = "configs/class_mappings.yaml"
 IMG_EXTS = (".jpg", ".jpeg", ".png")
@@ -70,6 +71,7 @@ class LLVIPDataset(RGBTBaseDataset):
         self.input_size = int(input_size)
         self.manifest_out = manifest_out
         self.name_to_project = _load_name_map("llvip")
+        self.annotated_classes = source_classes(self.name_to_project)
         self.vis_dir = os.path.join(root, "visible", split)
         self.th_dir = os.path.join(root, "infrared", split)
         self.ann_dir = os.path.join(root, "Annotations")

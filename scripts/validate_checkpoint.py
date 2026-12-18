@@ -34,6 +34,7 @@ def main():
     if args.device == "cuda" and not torch.cuda.is_available():
         ap.error("CUDA was requested but is unavailable")
 
+    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     model, config = inference_model(args.checkpoint, device=args.device)
     rgb = torch.randn(args.batch_size, 3, args.input_size, args.input_size, device=args.device)
     thermal = torch.randn(args.batch_size, 1, args.input_size, args.input_size, device=args.device)
@@ -69,6 +70,7 @@ def main():
             raise RuntimeError("Non-finite decoded detections")
         detections.append(int(scores.numel()))
 
+    provenance = checkpoint.get("provenance", config.get("provenance", {}))
     summary = {
         "checkpoint": os.path.abspath(args.checkpoint),
         "experiment": model.experiment,
@@ -82,6 +84,9 @@ def main():
         "condition_head": bool(getattr(model, "enable_condition_head", False)),
         "segmentation_head": bool(getattr(model, "enable_seg_head", False)),
         "config_input_size": config.get("input_size"),
+        "taxonomy_version": provenance.get("taxonomy_version"),
+        "source_commit": provenance.get("source_commit"),
+        "canonical_checkpoint": bool(config.get("canonical_checkpoint", False)),
     }
     print(json.dumps(summary, indent=2))
 

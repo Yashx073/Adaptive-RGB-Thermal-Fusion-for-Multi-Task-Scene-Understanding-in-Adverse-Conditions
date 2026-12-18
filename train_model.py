@@ -27,8 +27,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("--flir-root", type=Path, default=FLIR_ROOT,
                         help="Extracted FLIR ADAS v2 folder containing video_rgb_test and video_thermal_test")
-    parser.add_argument("--training-data", choices=("mixed", "flir"), default="mixed",
-                        help="Train on FLIR + M3FD Detection + KAIST, or select the FLIR-only control")
+    parser.add_argument("--training-data", choices=("mixed", "flir", "m3fd", "kaist"), default="mixed",
+                        help="Select mixed, FLIR-only, M3FD-only or KAIST-only detection training")
     parser.add_argument("--exp", choices=("E6", "E4"), default="E6", help="Adaptive model or fixed-fusion control")
     parser.add_argument("--m3fd-root", type=Path, default=M3FD_ROOT)
     parser.add_argument("--kaist-root", type=Path, default=KAIST_ROOT)
@@ -76,9 +76,10 @@ def main():
     if bool(args.annotations) != (args.semantic_masks or args.audited_weather):
         parser.error("Supply --annotations with --semantic-masks and/or --audited-weather")
     root = args.flir_root.expanduser().resolve()
-    for required in ("video_rgb_test/data", "video_rgb_test/coco.json", "video_thermal_test/data"):
-        if not (root / required).exists():
-            parser.error(f"Missing {root / required}. Set --flir-root to the extracted FLIR ADAS v2 folder.")
+    if args.training_data in ("mixed", "flir"):
+        for required in ("video_rgb_test/data", "video_rgb_test/coco.json", "video_thermal_test/data"):
+            if not (root / required).exists():
+                parser.error(f"Missing {root / required}. Set --flir-root to the extracted FLIR ADAS v2 folder.")
     if args.training_data == "mixed":
         for folder, markers, option in ((args.m3fd_root, ("Annotation", "Vis", "Ir"), "--m3fd-root"),
                                         (args.kaist_root, ("images", "annotations-xml-new", "imageSets/train-all-20.txt"), "--kaist-root")):
@@ -116,6 +117,10 @@ def main():
     if args.training_data == "mixed":
         command.extend(["--m3fd-root", str(args.m3fd_root.expanduser().resolve()),
                         "--kaist-root", str(args.kaist_root.expanduser().resolve())])
+    elif args.training_data == "m3fd":
+        command.extend(["--m3fd-root", str(args.m3fd_root.expanduser().resolve())])
+    elif args.training_data == "kaist":
+        command.extend(["--kaist-root", str(args.kaist_root.expanduser().resolve())])
     if args.smoke_test:
         command.extend(["--max-batches", "1"])
     if args.pretrain_epochs:

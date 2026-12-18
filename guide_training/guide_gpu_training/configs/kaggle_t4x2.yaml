@@ -4,6 +4,7 @@
 hardware:
   batch_size_per_gpu: 8         # per worker, verify VRAM at the configured input size
   gradient_accumulation_steps: 2
+  num_workers: 2                # per worker, increase only after checking host CPU/RAM
 
 # Kaggle session safety guards
 safety:
@@ -15,6 +16,7 @@ model:
   backbone: "resnet18"
   fpn_channels: 128
   input_size: 640
+  dense_detection: true
   use_cross_attention: true
   use_residual: true
   enable_condition_head: false

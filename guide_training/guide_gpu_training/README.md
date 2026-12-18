@@ -8,10 +8,10 @@ From the repository root in a compatible PyTorch environment, run the following 
 
 ```bash
 python -m pip install -r requirements.txt
-RGBTHERMAL_CHECKPOINT=outputs/overfit_ckpt/last.pt python app.py
+RGBTHERMAL_CHECKPOINT=outputs/project_model.pt python app.py
 ```
 
-Open `http://127.0.0.1:7860`, run the preloaded held-out FLIR pair, then apply RGB darkness or thermal contrast compression to that same pair. Compare the detection overlay, gate weights and Grad-CAM. The supplied local checkpoint comes from a 16-sample sanity run. The displayed latency measures model forward time. A checkpoint trained with indexed masks also produces a semantic class image.
+Open `http://127.0.0.1:7860`, run the preloaded held-out FLIR pair, then apply RGB darkness or thermal contrast compression to that same pair. Compare the detection overlay, gate weights and Grad-CAM. The demo uses `outputs/project_model.pt` as its single canonical checkpoint path. The displayed latency measures model forward time. A checkpoint trained with indexed masks also produces a semantic class image. A new full E6 export must be placed at that path before reporting benchmark results.
 
 The RGB controls also simulate fog, rain, snow, smoke and dust at three severities. E6 estimates usable detail from the images each time you run inference, including when you upload your own pair. The demo labels the image-quality gate preview when it uses older weights. A new E6 trained with `--audited-weather` can also learn how weather probabilities and predicted visibility should shift the ratio.
 
@@ -29,7 +29,7 @@ datasets/roadscene/             # optional encoder pretraining and fusion inspec
 datasets/tno/                   # optional encoder pretraining and fusion inspection
 ```
 
-Use an environment with CUDA-enabled PyTorch and matching torchvision for the NVIDIA GPU. From the extracted project folder run the following commands.
+Use Python 3.10 through 3.13 with CUDA 12.4 and the pinned PyTorch 2.5.1 baseline. The lock file installs the runtime packages used by the demo, TensorBoard, Ultralytics comparisons, ONNX export and ONNX Runtime checks. From the extracted project folder run the following commands.
 
 ```sh
 python -m pip install -r requirements.txt
@@ -40,7 +40,14 @@ The default E6 detector trains on **8,272 paired images from FLIR, M3FD Detectio
 
 Training allows up to 200 epochs and stops after 25 consecutive epochs without a better checkpoint. For detection, each of the three validation datasets contributes equally to the mean mAP@0.50. Lower validation loss breaks ties. Runs with segmentation or weather supervision select by joint validation loss. The learning rate decreases when validation loss plateaus. Set a higher ceiling with `--epochs` or change the stopping window with `--patience`. The epoch log is `outputs/E6/train.csv`.
 
-Run `python train_model.py --all-datasets` for the six-dataset workflow. LLVIP supplies an independent pedestrian test after export. Copy the exported **`outputs/project_model.pt`** to the demo project's `outputs/` folder and run `python app.py`. For an interrupted supervised run, repeat the same command with `--resume`. Use a fresh output folder for the new recipe if you have checkpoints from an older run. Use `--smoke-test` for one GPU batch per training stage and one validation batch under `outputs/smoke/`. Use `--batch-size`, `--accum-steps` or `--input-size` to fit the GPU.
+Run `python train_model.py --all-datasets` on the separate CUDA training machine for the six-dataset workflow. Direct controls are available with `--training-data flir`, `--training-data m3fd` and `--training-data kaist`. LLVIP supplies an independent pedestrian test after export. The trainer records source commit, taxonomy version, split counts, split definitions, seed, normalization, input size, budget and hardware in `config.json`, `provenance.json` and every checkpoint. Copy the exported **`outputs/project_model.pt`** to the demo project, or set `RGBTHERMAL_CHECKPOINT` to its path. For an interrupted supervised run, repeat the same command with `--resume`. Use a fresh output folder for the new recipe if you have checkpoints from an older run. Use `--smoke-test` only on the training machine for one GPU batch per training stage and one validation batch under `outputs/smoke/`. Use `--batch-size`, `--accum-steps`, `--num-workers` or `--input-size` to fit the GPU.
+
+Before benchmark evaluation, validate a downloaded checkpoint without training:
+
+```bash
+python scripts/validate_checkpoint.py --checkpoint outputs/project_model.pt
+python scripts/validate_checkpoint.py --checkpoint outputs/project_model.pt --device cuda --input-size 640
+```
 
 **Controlled comparisons.** For equal supervised update budgets, fix epochs, disable early stopping and give mixed runs the FLIR-only batch count with `--matched-budget`. Use the same input size, batch size, accumulation and initialization for each run.
 
@@ -53,13 +60,13 @@ python train_model.py --all-datasets --matched-budget --epochs 50 --patience 0 -
 
 The last command adds one self-supervised encoder epoch on RoadScene and TNO. Set `RUN_ALL_DATASETS = True` at the top of the launcher to make the six-dataset workflow the default. Supplying RoadScene or TNO paths also writes per-image fusion weights for the original pair, darkened RGB and compressed thermal contrast to `E6/evaluation/fusion_ratios.csv` inside the run. These are descriptive measurements on the prediction lists, which overlap the source pretraining lists. Use the untouched LLVIP test set to compare transfer. The E4 control saves its fixed-fusion weights in `E4/checkpoints/best.pt`.
 
-**Labels.** Training reads boxes from FLIR COCO JSON and M3FD/KAIST XML. The ZIP includes six portable CSVs in `data/labels/` with sample IDs, local dataset-relative image paths and the available mapped boxes and class IDs. To train additional heads, fill in reviewed mask paths or weather/visibility labels, then supply `--annotations data/labels` with `--semantic-masks` and/or `--audited-weather`. See the [split protocol and CSV format](docs/experiments.md#workstation-multi-dataset-protocol).
+**Labels.** Training reads boxes from FLIR COCO JSON and M3FD/KAIST XML. The canonical taxonomy is `flir-active-15-v1` and maps person, bike, car, motor, bus, train, truck, light, hydrant, sign, dog, skateboard, stroller, scooter and other vehicle to project IDs 0–14. Source-specific class masks prevent an adapter from treating unannotated categories as negatives. The ZIP includes six portable CSVs in `data/labels/` with sample IDs, local dataset-relative image paths and the available mapped boxes and class IDs. To train additional heads, fill in reviewed mask paths or weather/visibility labels, then supply `--annotations data/labels` with `--semantic-masks` and/or `--audited-weather`. See the [split protocol and CSV format](docs/experiments.md#workstation-multi-dataset-protocol).
 
 ## Run experiments
 
 ```bash
 python scripts/kaggle_train.py --exp all --profile local --dry-run
-python scripts/train.py --exp E6 --epochs 1 --max-batches 1 --batch-size 2 --input-size 128 --output-dir outputs/topic1-smoke
+python scripts/train.py --exp E6 --epochs 1 --max-batches 1 --batch-size 2 --num-workers 0 --input-size 128 --output-dir outputs/topic1-smoke
 python scripts/evaluate.py --dataset flir --checkpoint outputs/topic1-smoke/E6/checkpoints/best.pt --profile-inference --failure-cases 10
 ```
 
@@ -67,6 +74,6 @@ Use a fresh `--output-dir` for a new training run. The first command prints the 
 
 ## Data and research status
 
-FLIR provides 3,749 mapped pairs grouped by video. The mixed workstation experiment uses the training partitions of M3FD Detection and KAIST. LLVIP provides an external pedestrian test. The local annotations establish detection targets. Audited semantic masks, weather classes and normalized visibility scores can be attached by sample ID. The annotation contract, adaptation command and comparison methods are in the [experiment guide](docs/experiments.md).
+FLIR provides 3,749 mapped pairs grouped by video. The mixed workstation experiment uses the training partitions of M3FD Detection and KAIST. LLVIP provides an external pedestrian test. The local annotations establish detection targets. Audited semantic masks, weather classes and normalized visibility scores can be attached by sample ID. No academic segmentation or weather/visibility result is valid until those labels are supplied and independently audited. Full E1–E6 matched training, external evaluations and target-device profiling remain scheduled GPU work. The annotation contract, adaptation command and comparison methods are in the [experiment guide](docs/experiments.md).
 
 The [project record](AGENTS.md) maps the proposal to code and evidence. The [research manuscript](docs/manuscript.md) and [dissertation draft](docs/dissertation.md) record the methodology and outstanding research questions. [Results](docs/results.md) distinguishes software verification from benchmark evidence.

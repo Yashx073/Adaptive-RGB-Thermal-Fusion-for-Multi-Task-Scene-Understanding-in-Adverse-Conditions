@@ -17,7 +17,7 @@ import json
 import numpy as np
 import torch
 
-from src.engine.checkpoint import inference_model
+from src.engine.checkpoint import inference_model, result_provenance
 from src.metrics.detection_metrics import detection_matches
 from src.losses.multitask_loss import MultiTaskLoss
 from src.metrics.detection_metrics import evaluate_detections, precision_recall_f1
@@ -81,7 +81,7 @@ def main():
 
     if not len(ds):
         raise ValueError(f"Empty {args.dataset} {args.split} split under {roots[args.dataset]}")
-    classes = sorted(set(ds.name_to_project.values())) if hasattr(ds, "name_to_project") else list(range(15))
+    classes = list(getattr(ds, "annotated_classes", range(15)))
 
     masks = config.get("segmentation_supervision") == "indexed_masks"
     audited_weather = config.get("condition_supervision") == "audited"
@@ -155,6 +155,7 @@ def main():
               "exp": model.experiment, "input_size": args.input_size, "evaluated_classes": classes,
               "thermal_normalization": tf_eval.thermal_normalization,
               "mean_loss": total_loss / n, **metrics, **prf}
+    result["provenance"] = result_provenance(config)
     if confusion is not None:
         result["segmentation"] = segmentation_scores(confusion)
     if weather_logits:
@@ -191,6 +192,8 @@ def main():
     with open(os.path.join(args.output_dir, f"{args.dataset}_{args.split}_metrics.json"),
               "w") as f:
         json.dump(result, f, indent=2)
+    with open(os.path.join(args.output_dir, "provenance.json"), "w") as f:
+        json.dump(result["provenance"], f, indent=2)
     print(json.dumps({k: v for k, v in result.items() if k != "per_class_ap"},
                      indent=2))
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """app.py — Gradio interactive demo for the RGB–Thermal adaptive fusion model.
 
-Loads any trained checkpoint (outputs/runs/<exp>/checkpoints/best.pt) or runs in
+Loads the canonical exported checkpoint (`outputs/project_model.pt`) or runs in
 demo mode with freshly-initialized weights if no checkpoint exists. Accepts a
 paired RGB + Thermal image upload (or sample pairs from FLIR, M3FD, LLVIP and KAIST), applies live synthetic adverse-weather sliders, and displays
 detections, scene condition, the dynamic RGB:Thermal ratio, gate heatmaps,
@@ -36,8 +36,7 @@ def default_checkpoint():
     explicit = os.environ.get("RGBTHERMAL_CHECKPOINT")
     if explicit:
         return explicit
-    for pattern in ("project_model.pt", "outputs/project_model.pt", "outputs/runs/*/checkpoints/best.pt", "outputs/kaggle/*/checkpoints/best.pt",
-                    "outputs/overfit_ckpt/last.pt", "outputs/runs/*/checkpoints/last.pt"):
+    for pattern in ("outputs/project_model.pt", "outputs/kaggle/*/project_model.pt"):
         matches = sorted(glob.glob(pattern))
         if matches:
             return matches[-1]
@@ -192,8 +191,6 @@ def build_demo():
     example_rgb, example_thermal = held_out_example()
     with gr.Blocks(title="RGB–Thermal Adaptive Fusion Demo") as demo:
         gr.Markdown("# RGB–Thermal Adaptive Fusion — Live Demo")
-        if ckpt_info == "outputs/overfit_ckpt/last.pt":
-            gr.Markdown("Prototype using the local 16-sample E6 sanity checkpoint.")
         prompt = "Run the preloaded FLIR pair or upload your own pair." if example_rgb is not None else "Upload a paired RGB and thermal image."
         gr.Markdown(f"Checkpoint: `{ckpt_info}`  |  Device: `{DEVICE}`  |  {prompt}")
 

@@ -21,8 +21,7 @@ class MixedPairs(RGBTBaseDataset):
             ds = adapter(self.roots[name], split=self.split, input_size=self.input_size, **options)
             if not len(ds) or not any(s.labels for s in ds.samples):
                 raise ValueError(f"No usable {name} detection labels for {self.split} under {self.roots[name]}")
-            mapping = ds.coco_to_project if name == "flir" else ds.name_to_project
-            self.annotated_classes[name] = sorted(set(mapping.values()))
+            self.annotated_classes[name] = list(ds.annotated_classes)
             self.source_sizes[name] = len(ds)
             samples.extend(ds.samples)
         return samples

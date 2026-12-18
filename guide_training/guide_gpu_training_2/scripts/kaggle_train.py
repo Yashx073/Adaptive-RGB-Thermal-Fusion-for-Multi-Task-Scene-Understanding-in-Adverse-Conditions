@@ -77,7 +77,8 @@ def command(exp, roots, output, config, nproc, remaining, resume=None, checkpoin
         args += ["scripts/compare_detectors.py", "--method", exp, "--flir-root", str(roots["flir"]),
                  "--output-dir", str(output), "--epochs", str(config["train"]["epochs"]),
                  "--input-size", str(config["model"]["input_size"]),
-                 "--batch-size", str(config["hardware"]["batch_size_per_gpu"])]
+                 "--batch-size", str(config["hardware"]["batch_size_per_gpu"]),
+                 "--num-workers", str(config["hardware"].get("num_workers", 2))]
         if resume:
             args += ["--resume", str(resume)]
         if max_steps:
@@ -92,8 +93,11 @@ def command(exp, roots, output, config, nproc, remaining, resume=None, checkpoin
                  "--backbone", model["backbone"], "--fpn-channels", str(model["fpn_channels"]),
                  "--batch-size", str(hardware["batch_size_per_gpu"]),
                  "--accum-steps", str(hardware["gradient_accumulation_steps"]),
+                 "--num-workers", str(hardware.get("num_workers", 2)),
                  "--epochs", str(train["epochs"]), "--lr", str(train["lr"]),
                  "--time-budget-hours", str(remaining / 3600)]
+        if model.get("dense_detection", False):
+            args.append("--dense-detection")
         for key in ("weight_decay", "seed", "lambda_cond", "lambda_gate", "lambda_seg"):
             args += ["--" + key.replace("_", "-"), str(train[key])]
         if not model["use_residual"]:

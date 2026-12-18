@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.data.corruptions import corrupt_rgb, corrupt_thermal
 from src.data.transforms import TransformPipeline
 from src.data.visual_pairs import VisualPairs
-from src.engine.checkpoint import inference_model
+from src.engine.checkpoint import inference_model, result_provenance
+from src.data.class_mapping import taxonomy_version
 
 
 def main():
@@ -51,6 +52,10 @@ def main():
                         writer.writerow((name, sample["sample_id"], condition,
                                          out["sample_ratio_r"].item(), out["sample_ratio_t"].item()))
         os.replace(tmp.name, args.output)
+        provenance = result_provenance(config)
+        provenance["taxonomy_version"] = provenance.get("taxonomy_version", taxonomy_version())
+        provenance["checkpoint"] = str(args.checkpoint)
+        Path(args.output).with_name("provenance.json").write_text(json.dumps(provenance, indent=2))
     finally:
         Path(tmp.name).unlink(missing_ok=True)
     print(f"Fusion measurements saved to {args.output}")

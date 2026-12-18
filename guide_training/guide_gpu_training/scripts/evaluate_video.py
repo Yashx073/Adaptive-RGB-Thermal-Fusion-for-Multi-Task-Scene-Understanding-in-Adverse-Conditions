@@ -17,7 +17,7 @@ import numpy as np
 from src.data.flir_dataset import FLIRDataset
 from src.data.transforms import TransformPipeline
 from src.data.dataloader import collate_fn
-from src.engine.checkpoint import inference_model
+from src.engine.checkpoint import inference_model, write_result_provenance
 from src.data.corruptions import CONDITIONS
 from torch.utils.data import DataLoader
 
@@ -29,12 +29,15 @@ def main():
     ap.add_argument("--pairing-map", default="./rgb_to_thermal_vid_map.json")
     ap.add_argument("--input-size", type=int)
     ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--max-frames", type=int, default=16,
                     help="max frames to process (sanity)")
     ap.add_argument("--output-dir", default="outputs/video")
     ap.add_argument("--full", action="store_true", help="Evaluate all available frames")
     args = ap.parse_args()
+    if args.num_workers < 0:
+        ap.error("--num-workers must be nonnegative")
 
     device = "cuda" if (args.device == "cuda" and torch.cuda.is_available()) else "cpu"
     model, config = inference_model(args.checkpoint, getattr(args, "exp", None), device)
@@ -65,7 +68,7 @@ def main():
 
     ds = _Wrap(ds, tf)
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False,
-                        num_workers=0, collate_fn=collate_fn)
+                        num_workers=args.num_workers, collate_fn=collate_fn)
 
 
 
@@ -114,9 +117,13 @@ def main():
         "frames": n_frames, "elapsed_s": round(elapsed, 3), "fps": round(fps, 2),
         "mean_ratio_rgb": round(float(np.mean([t["ratio_rgb"] for t in timeline])), 2) if timeline else 0,
         "mean_ratio_thermal": round(float(np.mean([t["ratio_thermal"] for t in timeline])), 2) if timeline else 0,
+        "checkpoint": args.checkpoint,
+        "source_commit": config.get("provenance", {}).get("source_commit"),
+        "taxonomy_version": config.get("provenance", {}).get("taxonomy_version"),
     }
     with open(os.path.join(args.output_dir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
+    write_result_provenance(args.output_dir, config)
     print(json.dumps(summary, indent=2))
     print(f"[E10] timeline written to {csv_path}")
     print("[E10] DONE")

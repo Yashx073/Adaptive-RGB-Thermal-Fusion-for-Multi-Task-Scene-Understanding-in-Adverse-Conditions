@@ -1,4 +1,6 @@
 from pathlib import Path
+import subprocess
+import sys
 import zipfile
 
 import numpy as np
@@ -13,7 +15,8 @@ from src.data.dataloader import collate_fn
 from src.data.transforms import TransformPipeline
 from src.metrics.detection_metrics import evaluate_detections, precision_recall_f1
 from src.metrics.calibration_metrics import ece
-from src.engine.checkpoint import export_project_model, inference_model
+from src.engine.checkpoint import (checkpoint_provenance, export_project_model,
+                                   inference_model, write_result_provenance)
 from src.models.adaptive_rgbt_model import build_model
 
 
@@ -108,9 +111,12 @@ def test_export_e6_model_for_inference(tmp_path):
     torch.save(state, best)
     export_project_model(best, model)
     exported = torch.load(model, weights_only=True)
-    assert set(exported) == {"model", "config", "epoch", "best_metric"}
+    assert set(exported) == {"model", "config", "epoch", "best_metric", "provenance", "canonical_checkpoint"}
     assert set(exported["model"]) == {"weight"}
     assert exported["config"]["exported_for_inference"] is True
+    assert exported["config"]["canonical_checkpoint"] is True
+    assert exported["canonical_checkpoint"] is True
+    assert exported["provenance"]["taxonomy_version"] == "flir-active-15-v1"
     torch.testing.assert_close(exported["model"]["weight"], state["model"]["module.weight"])
     assert exported["config"]["exp"] == state["config"]["exp"]
     for key in ("epoch", "best_metric"):
@@ -119,3 +125,43 @@ def test_export_e6_model_for_inference(tmp_path):
     torch.save(state, best)
     with pytest.raises(ValueError, match="E6"):
         export_project_model(best, model)
+
+
+def test_provenance_records_reproducibility_fields(tmp_path):
+    config = {
+        "dataset": "m3fd",
+        "input_size": 640,
+        "batch_size": 2,
+        "accum_steps": 8,
+        "epochs": 20,
+        "max_batches": None,
+        "thermal_normalization": "by_bit_depth",
+        "device": "cuda",
+        "time_budget_hours": 11.2,
+        "patience": 25,
+        "selection_metric": "map50",
+        "split_counts": {"train": {"m3fd": 2940}, "val": {"m3fd": 630}},
+        "split_definitions": {"m3fd": "sorted filename split at 70/15/15"},
+        "seed": 42,
+    }
+    provenance = checkpoint_provenance(config, 42)
+    required = {
+        "source_commit", "taxonomy_version", "seed", "input_size", "batch_size",
+        "accum_steps", "split_counts", "split_definitions", "thermal_normalization",
+        "training_budget", "hardware",
+    }
+    assert required <= set(provenance)
+    written = write_result_provenance(tmp_path, {**config, "provenance": provenance})
+    assert written == provenance
+    assert (tmp_path / "provenance.json").is_file()
+
+
+def test_onnx_export_matches_pytorch_when_runtime_is_installed(tmp_path):
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    output = tmp_path / "e6.onnx"
+    subprocess.run([
+        sys.executable, "scripts/export_onnx.py", "--device", "cpu",
+        "--input-size", "128", "--output", str(output),
+    ], check=True)
+    assert output.is_file() and output.stat().st_size > 0

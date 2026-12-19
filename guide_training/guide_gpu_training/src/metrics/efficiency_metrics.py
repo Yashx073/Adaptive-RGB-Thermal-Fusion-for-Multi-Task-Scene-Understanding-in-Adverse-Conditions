@@ -59,3 +59,43 @@ def measure_latency(model: torch.nn.Module, input_fn: Callable,
     ms = 1000.0 * dt / n_iters
     fps = images / dt
     return {"latency_ms": float(ms), "fps": float(fps)}
+
+@torch.inference_mode()
+def profile_pipeline(model, dataset, device, score_threshold, nms_threshold, iterations=30, warmup=5):
+    """Time a sequential batch-one pipeline, including file reads and host transfers."""
+    import statistics
+    import time
+
+    gpu = torch.device(device).type == "cuda"
+
+    def stamp():
+        if gpu:
+            torch.cuda.synchronize(device)
+        return time.perf_counter()
+
+    measurements = []
+    model.eval()
+    for i in range(iterations + warmup):
+        if gpu and i == warmup:
+            torch.cuda.reset_peak_memory_stats(device)
+        start = stamp()
+        sample = dataset[i % len(dataset)]
+        pair = [sample[k][None].to(device) for k in ("rgb", "thermal")]
+        ready = stamp()
+        output = model(*pair)
+        forwarded = stamp()
+        decoded = model.detection.decode(output["cls"], output["box"], output["cent"],
+                                         model.detection.strides, score_threshold, nms_threshold)
+        for tensor in decoded[0]:
+            tensor.cpu()
+        finished = stamp()
+        del pair, output, decoded
+        if i >= warmup:
+            measurements.append((ready - start, forwarded - ready, finished - forwarded, finished - start))
+    timings = {key: 1000 * statistics.mean(values) for key, values in zip(
+        ("preprocess_ms", "forward_ms", "decode_ms", "end_to_end_ms"), zip(*measurements))}
+    return dict(timings, latency_ms=timings["forward_ms"], fps=1000 / timings["end_to_end_ms"],
+                device=torch.cuda.get_device_name(device) if gpu else "cpu", batch_size=1,
+                precision=str(next(model.parameters()).dtype), iterations=iterations, warmup=warmup,
+                parameters=count_parameters(model), model_size_mb=model_size_mb(model.state_dict()),
+                peak_vram_mb=torch.cuda.max_memory_allocated(device) / 1024**2 if gpu else None)

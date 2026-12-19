@@ -154,7 +154,7 @@ def explain_batch(model: torch.nn.Module, batch: Dict, device: str,
         cond_name = CONDITION_NAMES[out0["cond_logits"][0].argmax().item()]
     def score(o):
         return o["cond_logits"][0].max() if "cond_logits" in o else o["cls"][0][0].max()
-    strides = (8, 16, 32)
+    strides = model.detection.strides
     dets = model.detection.decode(out0["cls"], out0["box"], out0["cent"], strides)
     rgb_img = _denorm_rgb(rgb)[0]
     th_img = _denorm_thermal(thermal)[0]
@@ -174,7 +174,7 @@ def explain_batch(model: torch.nn.Module, batch: Dict, device: str,
     cam_f, out = _cam_forward(
         model, rgb, thermal,
         model.detection.tower["P3"],
-        lambda o: o["cls"][0][0].max(), (H, W))
+        lambda o: o["cls"][model.detection.levels.index("P3")][0].max(), (H, W))
     _save(_overlay_heatmap(rgb_img, cam_f),
           os.path.join(out_dir, f"{prefix}_fused_gradcam.png"))
     saved.append(f"{prefix}_fused_gradcam.png")
@@ -231,18 +231,18 @@ def explain_batch(model: torch.nn.Module, batch: Dict, device: str,
 def collect_failure_cases(model: torch.nn.Module, loader, device: str,
                           max_cases: int = 20,
                           iou_thr: float = 0.5,
-                          score_thr: float = 0.05) -> List[Dict]:
+                          score_thr: float = 0.05, nms_thr: float = 0.5) -> List[Dict]:
     """Collect false positives and missed detections (failure cases)."""
     model.eval()
     failures: List[Dict] = []
-    strides = (8, 16, 32)
+    strides = model.detection.strides
     with torch.no_grad():
         for batch in loader:
             rgb = batch["rgb"].to(device)
             thermal = batch["thermal"].to(device)
             out = model(rgb, thermal)
             dets = model.detection.decode(out["cls"], out["box"], out["cent"],
-                                          strides, score_thr=score_thr)
+                                          strides, score_thr=score_thr, nms_thr=nms_thr)
             for b in range(rgb.shape[0]):
                 gt_boxes = batch["boxes"][b]
                 gt_labels = batch["labels"][b]
@@ -251,6 +251,9 @@ def collect_failure_cases(model: torch.nn.Module, loader, device: str,
                 for index in pred_scores.argsort(descending=True).tolist():
                     pb = pred_boxes[index].tolist()
                     label = int(pred_labels[index])
+                    classes = batch["meta"][b].get("annotated_classes")
+                    if classes is not None and label not in classes:
+                        continue
                     candidates = [i for i in sorted(available) if int(gt_labels[i]) == label]
                     matches = [(_single_iou(pb, gt_boxes[i].tolist()), i) for i in candidates]
                     overlap, match = max(matches, default=(0., None))

@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from src.engine.options import add_experiment_options
+
 
 PROJECT = Path(__file__).resolve().parent
 
@@ -48,13 +50,14 @@ def main():
     parser.add_argument("--batch-size", type=int, default=2, help="Image pairs per GPU batch")
     parser.add_argument("--accum-steps", type=int, default=8, help="Batches per optimizer update")
     parser.add_argument("--num-workers", type=int, default=2,
-                        help="Data-loader workers per GPU process")
+                        help="Data-loader workers for training, validation and LLVIP evaluation. Use 0 for limited shared memory.")
     parser.add_argument("--input-size", type=int, default=640, help="Input side length in pixels")
     parser.add_argument("--resume", action="store_true", help="Continue the selected experiment in the output folder")
     parser.add_argument("--smoke-test", action="store_true", help="Run one training and one validation batch in a separate output folder by default")
     parser.add_argument("--annotations", type=Path, help="Reviewed task-label CSV or folder of per-dataset CSVs")
     parser.add_argument("--semantic-masks", action="store_true", help="Train semantic segmentation using the CSV masks")
     parser.add_argument("--audited-weather", action="store_true", help="Train weather and visibility using the CSV labels")
+    add_experiment_options(parser)
     args = parser.parse_args()
 
     if args.all_datasets:
@@ -112,6 +115,15 @@ def main():
                "--fpn-channels", "128", "--input-size", str(args.input_size), "--batch-size", str(args.batch_size),
                "--accum-steps", str(args.accum_steps), "--num-workers", str(args.num_workers),
                "--epochs", str(1 if args.smoke_test else args.epochs)]
+    for field in ("backbone", "box_loss", "sampling", "lr_patience", "flir_fold", "selection_metric"):
+        value = getattr(args, field)
+        if value is not None:
+            command.extend(["--" + field.replace("_", "-"), str(value)])
+    for flag in ("align_flir", "geometric", "simulate_weather", "p2"):
+        if getattr(args, flag):
+            command.append("--" + flag.replace("_", "-"))
+    if args.fmb_root:
+        command.extend(["--fmb-root", str(Path(args.fmb_root).expanduser().resolve())])
     if args.matched_budget:
         command.append("--matched-budget")
     if args.training_data == "mixed":
@@ -146,7 +158,8 @@ def main():
     if args.llvip_root:
         cmd = [sys.executable, "scripts/evaluate.py", "--checkpoint", str(best), "--dataset", "llvip",
                "--split", "test", "--llvip-root", str(args.llvip_root.expanduser().resolve()),
-               "--batch-size", str(args.batch_size), "--output-dir", str(eval_dir / "llvip")]
+               "--batch-size", str(args.batch_size), "--num-workers", str(args.num_workers),
+               "--output-dir", str(eval_dir / "llvip")]
         if args.smoke_test:
             cmd.extend(["--max-batches", "1"])
         subprocess.run(cmd, cwd=PROJECT, check=True)

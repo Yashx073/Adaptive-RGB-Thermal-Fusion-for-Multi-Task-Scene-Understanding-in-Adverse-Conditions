@@ -22,8 +22,7 @@ def _build_points(cls_list, strides):
     offsets = []
     level_index = []
     cur = 0
-    for li, lvl in enumerate(LEVELS):
-        stride = strides[li]
+    for li, stride in enumerate(strides):
         H = cls_list[li].shape[2]; W = cls_list[li].shape[3]
         ys = (torch.arange(H, device=device) + 0.5) * stride
         xs = (torch.arange(W, device=device) + 0.5) * stride
@@ -154,6 +153,12 @@ class DetectionLoss(nn.Module):
 class DenseDetectionLoss(DetectionLoss):
     """Center-sampled FCOS assignment with one owner per location and aligned IoU loss."""
 
+    def __init__(self, *args, box_loss="iou", **kwargs):
+        super().__init__(*args, **kwargs)
+        if box_loss not in ("iou", "giou", "diou"):
+            raise ValueError("Unknown box loss")
+        self.box_loss = box_loss
+
     def forward(self, cls_list, box_list, cent_list, targets):
         points, _, levels = _build_points(cls_list, self.strides)
         radius = 1.5 * points.new_tensor(self.strides)[levels, None]
@@ -197,6 +202,14 @@ class DenseDetectionLoss(DetectionLoss):
         intersection = (lt.minimum(pred[:, :2]) + rb.minimum(pred[:, 2:])).prod(1)
         union = (lt + rb).prod(1) + (pred[:, :2] + pred[:, 2:]).prod(1) - intersection
         iou = intersection / union.clamp_min(1e-6)
+        if self.box_loss != "iou":
+            enclosing = lt.maximum(pred[:, :2]) + rb.maximum(pred[:, 2:])
+            if self.box_loss == "giou":
+                area = enclosing.prod(1).clamp_min(1e-6)
+                iou = iou - (area - union) / area
+            else:
+                center_delta = ((rb - lt) - (pred[:, 2:] - pred[:, :2])) * .5
+                iou = iou - center_delta.square().sum(1) / enclosing.square().sum(1).clamp_min(1e-6)
         box_loss = ((1 - iou) * weight).sum() / weight.sum().clamp_min(1e-6)
         cent_loss = F.binary_cross_entropy_with_logits(pred_cent[positive], weight, reduction="sum") / normalizer
         loss = cls_loss + self.lambda_box * box_loss + self.lambda_centerness * cent_loss
@@ -207,9 +220,19 @@ class DenseDetectionLoss(DetectionLoss):
 class MultiTaskLoss(nn.Module):
     def __init__(self, num_classes: int = 15, lambda_cond: float = 1.0,
                  lambda_seg: float = 1.0, lambda_gate: float = 0.1,
-                 use_uncertainty: bool = False, dense_detection: bool = False):
+                 use_uncertainty: bool = False, dense_detection: bool = False,
+                 p2=False, box_loss="iou"):
         super().__init__()
-        self.det = (DenseDetectionLoss if dense_detection else DetectionLoss)(num_classes=num_classes)
+        if dense_detection:
+            scales = {}
+            if p2:
+                scales = dict(strides=(4, 8, 16, 32),
+                              size_ranges=((0, 32), (32, 64), (64, 128), (128, float("inf"))))
+            self.det = DenseDetectionLoss(num_classes=num_classes, box_loss=box_loss, **scales)
+        else:
+            if p2 or box_loss != "iou":
+                raise ValueError("P2 and alternative IoU losses require dense detection")
+            self.det = DetectionLoss(num_classes=num_classes)
         self.lambda_cond = lambda_cond
         self.lambda_seg = lambda_seg
         self.lambda_gate = lambda_gate

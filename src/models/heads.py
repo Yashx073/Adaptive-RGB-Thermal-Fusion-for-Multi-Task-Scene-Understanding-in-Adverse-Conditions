@@ -26,6 +26,7 @@ class DetectionHead(nn.Module):
         super().__init__()
         self.num_classes = int(num_classes)
         self.strides = list(strides)
+        self.levels = tuple(f"P{int(math.log2(s))}" for s in self.strides)
         self.dense_detection = dense_detection
         self.tower = nn.ModuleDict({
             lvl: nn.Sequential(
@@ -33,21 +34,21 @@ class DetectionHead(nn.Module):
                 nn.ReLU(inplace=True),
                 nn.Conv2d(fpn_channels, fpn_channels, 3, padding=1),
                 nn.ReLU(inplace=True),
-            ) for lvl in LEVELS})
+            ) for lvl in self.levels})
         self.cls = nn.ModuleDict({
             lvl: nn.Conv2d(fpn_channels, self.num_classes, 3, padding=1)
-            for lvl in LEVELS})
+            for lvl in self.levels})
         self.box = nn.ModuleDict({
-            lvl: nn.Conv2d(fpn_channels, 4, 3, padding=1) for lvl in LEVELS})
+            lvl: nn.Conv2d(fpn_channels, 4, 3, padding=1) for lvl in self.levels})
         self.centerness = nn.ModuleDict({
-            lvl: nn.Conv2d(fpn_channels, 1, 3, padding=1) for lvl in LEVELS})
-        for lvl in LEVELS:
+            lvl: nn.Conv2d(fpn_channels, 1, 3, padding=1) for lvl in self.levels})
+        for lvl in self.levels:
             bias_value = -math.log((1 - prior_prob) / prior_prob)
             nn.init.constant_(self.cls[lvl].bias, bias_value)
 
     def forward(self, feats: Dict[str, torch.Tensor]):
         cls_list, box_list, cent_list = [], [], []
-        for lvl, stride in zip(LEVELS, self.strides):
+        for lvl, stride in zip(self.levels, self.strides):
             f = self.tower[lvl](feats[lvl])
             cls_list.append(self.cls[lvl](f))        # (B, K, H, W)
             distances = self.box[lvl](f)
@@ -67,7 +68,7 @@ class DetectionHead(nn.Module):
         B = cls_list[0].shape[0]
         # build points per level
         all_points = []  # list of (K, 2) in image coords
-        for li, lvl in enumerate(LEVELS):
+        for li, lvl in enumerate(self.levels):
             H = cls_list[li].shape[2]; W = cls_list[li].shape[3]
             stride = strides[li]
             # point coords at cell centers
@@ -80,7 +81,7 @@ class DetectionHead(nn.Module):
         results = []
         for b in range(B):
             cand_boxes = []; cand_scores = []; cand_labels = []
-            for li, lvl in enumerate(LEVELS):
+            for li, lvl in enumerate(self.levels):
                 cls = cls_list[li][b]  # (K, H, W)
                 reg = box_list[li][b]  # (4, H, W)
                 cent = cent_list[li][b]  # (1, H, W)

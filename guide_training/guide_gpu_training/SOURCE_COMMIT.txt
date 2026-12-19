@@ -1,3 +1,4 @@
-Canonical package source commit: ad87839a6a74ebbebb2895db159fc10b617f3d95
-Generated from the validated working tree. The working tree contained uncommitted changes when this marker was written.
+Canonical package source commit: 6692183e9231e0330223e3e781a0820704209657
+V2 working tree snapshot with changes beyond the base commit above.
+Source SHA-256: 566a6a6e00e605d7a3155ab7de175e10dee423c8c88caaa3440d170bcaddc81f
 Taxonomy version: flir-active-15-v1

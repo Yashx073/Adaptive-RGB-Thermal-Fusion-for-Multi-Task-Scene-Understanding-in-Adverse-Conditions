@@ -22,7 +22,7 @@ from src.data.transforms import TransformPipeline
 from src.data.corruptions import corrupt_sample, RGB_WEATHER_EFFECTS, SEVERITY_LEVELS
 from src.data.dataloader import collate_fn
 from src.engine.checkpoint import inference_model, write_result_provenance
-from src.metrics.detection_metrics import evaluate_detections, detection_matches
+from src.metrics.detection_metrics import copy_detection_target, evaluate_detections, detection_matches
 from src.metrics.calibration_metrics import ece
 from torch.utils.data import DataLoader
 
@@ -44,6 +44,7 @@ def main():
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--split", choices=("val", "test"), default="test")
     ap.add_argument("--max-samples", type=int, default=16)
     ap.add_argument("--output-dir", default="outputs/corruption")
     ap.add_argument("--full", action="store_true", help="Use every held-out pair")
@@ -62,11 +63,12 @@ def main():
         stats = json.load(f)
     tmean, tstd = stats["mean"], stats["std"]
 
-    base_ds = FLIRDataset(args.flir_root, mode="paired", split="test",
+    base_ds = FLIRDataset(args.flir_root, mode="paired", split=args.split, flir_fold=config.get("flir_fold"), paired_splits_csv=None,
                           input_size=args.input_size)
 
     tf = TransformPipeline(args.input_size, "val",
                            thermal_mean=tmean, thermal_std=tstd, seed=42,
+                               align_flir=config.get("align_flir", False),
                                thermal_normalization=config.get("thermal_normalization", "legacy"))
 
     class _Wrap(torch.utils.data.Dataset):
@@ -87,7 +89,7 @@ def main():
 
 
 
-    strides = (8, 16, 32)
+    strides = model.detection.strides
     os.makedirs(args.output_dir, exist_ok=True)
     results = []
 
@@ -120,8 +122,7 @@ def main():
                 for b, det in enumerate(decoded):
                     det_preds.append({"boxes": det[0].cpu(), "scores": det[1].cpu(),
                                       "labels": det[2].cpu()})
-                    det_gts.append({"boxes": batch["boxes"][b].cpu(),
-                                    "labels": batch["labels"][b].cpu()})
+                    det_gts.append(copy_detection_target(batch["boxes"][b], batch["labels"][b]))
                 ratios_r.extend(out["sample_ratio_r"].tolist())
                 ratios_t.extend(out["sample_ratio_t"].tolist())
                 n += batch["batch_size"]
@@ -141,7 +142,7 @@ def main():
             scores, hits = map(np.asarray, zip(*pairs))
             calibration = ece(scores, np.ones(len(scores)), hits)
         results.append({
-            "detection_ece": calibration,
+            "split": args.split, "simulated": bool(rc or tc), "detection_ece": calibration,
             "setting": label, "rgb_corruption": rgb_corr, "th_corruption": th_corr,
             "map@0.5": round(map05, 4) if map05 is not None else None,
             "mean_ratio_rgb": round(mean_ratio_r, 2),

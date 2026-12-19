@@ -9,11 +9,12 @@ from PIL import Image
 import torch
 import yaml
 
+import train_model
 from scripts.kaggle_train import command, EXPS, MARKERS, resolve_roots, zip_artifacts
 from src.data.corruptions import corrupt_thermal
 from src.data.dataloader import collate_fn
 from src.data.transforms import TransformPipeline
-from src.metrics.detection_metrics import evaluate_detections, precision_recall_f1
+from src.metrics.detection_metrics import copy_detection_target, evaluate_detections, precision_recall_f1
 from src.metrics.calibration_metrics import ece
 from src.engine.checkpoint import (checkpoint_provenance, export_project_model,
                                    inference_model, write_result_provenance)
@@ -49,16 +50,44 @@ def test_calibration_and_class_aware_matching():
     assert ece([0., .5, 1.], [1, 1, 1], [1, 0, 1], n_bins=2) == pytest.approx(.5)
 
 
+def test_metric_targets_release_worker_storage():
+    boxes = torch.tensor([[0., 1., 10., 12.]]).share_memory_()
+    labels = torch.tensor([2]).share_memory_()
+    target = copy_detection_target(boxes, labels)
+    for key, original in (("boxes", boxes), ("labels", labels)):
+        torch.testing.assert_close(target[key], original)
+        assert not target[key].is_shared()
+
+
+@pytest.mark.parametrize("workers", ["0", "3"])
+def test_workstation_forwards_worker_count_to_llvip(tmp_path, monkeypatch, workers):
+    commands = []
+    monkeypatch.setattr(sys, "argv", ["train_model.py", "--training-data", "m3fd",
+                                     "--output-dir", str(tmp_path), "--llvip-root", "datasets/LLVIP",
+                                     "--num-workers", workers])
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index: "test GPU")
+    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: commands.append(command))
+    monkeypatch.setattr("src.engine.checkpoint.export_project_model", lambda *args: None)
+    train_model.main()
+    train, evaluate = commands
+    assert "scripts/evaluate.py" in evaluate
+    assert evaluate[evaluate.index("--checkpoint") + 1] == str(tmp_path / "project_model.pt")
+    for cmd in (train, evaluate):
+        assert cmd[cmd.index("--num-workers") + 1] == workers
+
+
 def test_launcher_dispatch_and_zip(tmp_path):
     config = yaml.safe_load(Path("configs/kaggle_t4x2.yaml").read_text())
+    config["hardware"]["num_workers"] = 0
     roots = yaml.safe_load(Path("configs/dataset.yaml").read_text())["local"]
     for exp in EXPS:
         cmd = command(exp, roots, tmp_path, config, 2, 3600)
+        assert cmd[cmd.index("--num-workers") + 1] == "0"
         if int(exp[1:]) <= 6:
             assert cmd[cmd.index("--nproc_per_node=2") + 1] == "scripts/train.py"
             assert "--local-rank" not in cmd and "--m3fd-root" not in cmd
             assert "--dense-detection" in cmd
-            assert "--num-workers" in cmd
         else:
             assert "scripts/train.py" not in cmd and "--checkpoint" in cmd
     with pytest.raises(ValueError):

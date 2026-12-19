@@ -17,6 +17,7 @@ def main():
     ap.add_argument("--input-size", type=int)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--output", default="outputs/e6_model.onnx")
+    ap.add_argument("--require-parity", action="store_true", help="Fail if ONNX Runtime is unavailable")
     args = ap.parse_args()
 
     device = "cuda" if (args.device == "cuda" and torch.cuda.is_available()) else "cpu"
@@ -32,7 +33,7 @@ def main():
     rgb = torch.randn(1, 3, args.input_size, args.input_size, device=device)
     thermal = torch.randn(1, 1, args.input_size, args.input_size, device=device)
 
-    names = [f"{kind}_P{level}" for kind in ("cls", "box", "cent") for level in (3, 4, 5)]
+    names = [f"{kind}_{level}" for kind in ("cls", "box", "cent") for level in model.detection.levels]
     names.extend(["ratio_rgb", "ratio_thermal"])
     extras = []
     if model.enable_seg_head:
@@ -74,6 +75,8 @@ def main():
             np.testing.assert_allclose(actual, expected.cpu().numpy(), rtol=1e-4, atol=1e-4, err_msg=name)
         print("[ONNX] equivalence validated against ONNX Runtime")
     except ImportError:
+        if args.require_parity:
+            raise
         print("[ONNX] onnxruntime not installed; skipping equivalence check")
     print("[ONNX] DONE")
 

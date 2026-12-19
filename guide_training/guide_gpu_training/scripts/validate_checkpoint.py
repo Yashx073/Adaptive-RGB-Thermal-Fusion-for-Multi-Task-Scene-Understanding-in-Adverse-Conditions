@@ -63,7 +63,7 @@ def main():
     if abs(ratio_r + ratio_t - 100.0) > 1e-4:
         raise RuntimeError("Modality ratios do not sum to 100")
 
-    decoded = model.detection.decode(output["cls"], output["box"], output["cent"], (8, 16, 32))
+    decoded = model.detection.decode(output["cls"], output["box"], output["cent"], model.detection.strides)
     detections = []
     for boxes, scores, labels in decoded:
         if not torch.isfinite(boxes).all() or not torch.isfinite(scores).all():

@@ -8,6 +8,7 @@ from torch.utils.data import Dataset
 
 
 WEATHER = ("clear", "fog", "rain", "snow", "smoke", "dust")
+SIMULATED = ("unaltered", "darkness", "fog", "rain", "snow", "smoke", "dust")
 
 
 class AnnotatedPairs(Dataset):
@@ -61,6 +62,10 @@ class AnnotatedPairs(Dataset):
                 self.labels[key] = annotation
         if not self.labels or not self.indices:
             raise ValueError(f"No matching annotations for {base.dataset} {base.split}")
+
+    @property
+    def samples(self):
+        return [self.base.samples[i] for i in self.indices]
 
     def __len__(self):
         return len(self.indices)

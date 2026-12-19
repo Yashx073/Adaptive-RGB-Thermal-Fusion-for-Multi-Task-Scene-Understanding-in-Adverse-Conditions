@@ -15,9 +15,9 @@ from typing import Any, Callable, Dict, Optional
 import torch
 from torch.amp import GradScaler
 from src.data.corruptions import CONDITIONS
-from src.data.supervision import WEATHER
+from src.data.supervision import WEATHER, SIMULATED
 from src.engine.checkpoint import save_checkpoint, load_checkpoint, copy_checkpoint
-from src.metrics.detection_metrics import evaluate_detections
+from src.metrics.detection_metrics import copy_detection_target, evaluate_detections
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data.distributed import DistributedSampler
 
@@ -76,7 +76,8 @@ class Trainer:
 
         self.start_epoch = 1
         self.dense_detection = config.get("dense_detection", False)
-        self.select_by_ap = config.get("selection_metric") == "map50"
+        self.selection_metric = config.get("selection_metric", "loss")
+        self.select_by_ap = self.selection_metric in ("map50", "map50-95")
         self.best_metric = -math.inf if self.select_by_ap else math.inf
         self.best_loss = math.inf
         self.best_epoch = 0
@@ -137,10 +138,13 @@ class Trainer:
 
             if self.distributed and isinstance(self.train_loader.sampler, DistributedSampler):
                 self.train_loader.sampler.set_epoch(epoch)
-            elif self.config.get("dataset") == "mixed":
+            elif getattr(getattr(self.train_loader, "sampler", None), "generator", None) is not None:
                 # Reproduce the epoch's sampled subset after resuming on one GPU.
                 self.train_loader.sampler.generator.manual_seed(self.seed + epoch - 1)
 
+            dataset = getattr(self.train_loader, "dataset", None)
+            if hasattr(dataset, "set_epoch"):
+                dataset.set_epoch(epoch, self.seed)
             previous_step = self.global_step
             train_metrics = self._train_epoch(epoch)
             val_metrics = self._validate(epoch)
@@ -151,7 +155,7 @@ class Trainer:
                     raise FloatingPointError(f"Nonfinite validation loss at epoch {epoch}")
             if self.scheduler is not None and self.global_step > previous_step:
                 if self.dense_detection:
-                    self.scheduler.step(val_metrics["loss"])
+                    self.scheduler.step(val_metrics[self.config.get("lr_metric", "loss")])
                 else:
                     self.scheduler.step()
 
@@ -242,27 +246,35 @@ class Trainer:
                         classes = meta.get("annotated_classes")
                         pred, truth, _ = domains.setdefault(meta["dataset"], ([], [], classes))
                         pred.append({"boxes": boxes.float().cpu(), "scores": scores.float().cpu(), "labels": labels.cpu()})
-                        truth.append({"boxes": gt["boxes"].cpu(), "labels": gt["labels"].cpu()})
+                        truth.append(copy_detection_target(gt["boxes"], gt["labels"]))
                 for k, v in loss_dict.items():
                     running[k] = running.get(k, 0.0) + (float(v.detach()) if torch.is_tensor(v) else float(v))
                 n += 1
         metrics = {k: v / max(n, 1) for k, v in running.items()}
         if self.select_by_ap:
             aps = []
+            strict_aps = []
+            thresholds = [i / 20 for i in range(10, 20)] if self.selection_metric == "map50-95" else [.5]
             for name, (pred, truth, classes) in domains.items():
-                ap = evaluate_detections(pred, truth, head.num_classes, class_ids=classes)["map@0.5"]
+                detection = evaluate_detections(pred, truth, head.num_classes, thresholds, class_ids=classes)
+                ap = detection["map@0.5"]
+                if detection.get("map@0.5:0.95") is not None:
+                    metrics[f"{name}_map50-95"] = detection["map@0.5:0.95"]
+                    strict_aps.append(detection["map@0.5:0.95"])
                 if ap is not None:
                     metrics[f"{name}_map50"] = ap
                     aps.append(ap)
             if not aps:
                 raise ValueError("Validation AP needs at least one labeled object; check the validation split or batch limit")
             metrics["map50"] = sum(aps) / len(aps)
+            if strict_aps:
+                metrics["map50-95"] = sum(strict_aps) / len(strict_aps)
         return metrics
 
     def _update_best(self, metrics, epoch):
         loss = metrics["loss"]
         if self.select_by_ap:
-            metric = metrics["map50"]
+            metric = metrics[self.selection_metric]
             improved = metric > self.best_metric or (metric == self.best_metric and loss < self.best_loss)
         else:
             metric = loss
@@ -287,6 +299,9 @@ class Trainer:
                                                    for m in batch["meta"]], device=self.device)
             kwargs["visibility_targets"] = torch.tensor([m["visibility"] if m.get("weather") else 0.
                                                          for m in batch["meta"]], device=self.device)
+        elif self.config.get("condition_supervision") == "simulated_weather":
+            kwargs["cond_targets"] = torch.tensor([SIMULATED.index(m["scene_condition"]) for m in batch["meta"]],
+                                                  device=self.device)
         elif self.config.get("enable_condition_head"):
             kwargs["cond_targets"] = torch.tensor([CONDITIONS.index(m["scene_condition"]) for m in batch["meta"]], device=self.device)
         if batch.get("mask") is not None:

@@ -5,10 +5,12 @@ sanity runs and multi-GPU PyTorch DDP on Kaggle T4 x2.
 """
 from __future__ import annotations
 
+from collections import Counter
+import math
 from typing import Dict, List, Optional
 
 import torch
-from torch.utils.data import DataLoader, DistributedSampler, RandomSampler, SequentialSampler
+from torch.utils.data import DataLoader, DistributedSampler, RandomSampler, SequentialSampler, WeightedRandomSampler
 
 
 def _first_shape(batch: List[Dict], key: str, default_channels: int):
@@ -74,10 +76,28 @@ def collate_fn(batch: List[Dict]) -> Dict:
     }
 
 
+def sampling_weights(samples, mode):
+    """Balance sources in expectation. Cap rare-class oversampling at fourfold."""
+    sizes = Counter(s.dataset for s in samples)
+    frequencies = Counter((s.dataset, label) for s in samples for label in set(s.labels))
+    raw = []
+    for sample in samples:
+        weight = 1.
+        if mode == "source-class":
+            for label in set(sample.labels):
+                frequency = frequencies[sample.dataset, label] / sizes[sample.dataset]
+                weight = max(weight, min(4., math.sqrt(.1 / frequency)))
+        raw.append(weight)
+    totals = Counter()
+    for sample, weight in zip(samples, raw):
+        totals[sample.dataset] += weight
+    return [weight / totals[sample.dataset] for sample, weight in zip(samples, raw)]
+
+
 def make_dataloader(dataset, batch_size: int = 4, shuffle: bool = True,
                     num_workers: int = 2, distributed: bool = False,
                     seed: int = 42, drop_last: bool = None,
-                    persistent_workers: bool = False):
+                    persistent_workers: bool = False, sampling="shuffle"):
     """Build a DataLoader for an RGBTBaseDataset.
 
     If `distributed`, uses DistributedSampler (Kaggle DDP). Otherwise uses
@@ -86,7 +106,13 @@ def make_dataloader(dataset, batch_size: int = 4, shuffle: bool = True,
     if drop_last is None:
         drop_last = (dataset.split == "train")
 
-    if distributed:
+    if sampling != "shuffle":
+        if distributed or not shuffle or dataset.split != "train":
+            raise ValueError("Balanced sampling requires a single training process")
+        weights = sampling_weights(dataset.base.samples, sampling)
+        sampler = WeightedRandomSampler(weights, len(dataset), replacement=True,
+                                        generator=torch.Generator().manual_seed(seed))
+    elif distributed:
         sampler = DistributedSampler(
             dataset, shuffle=shuffle, seed=seed, drop_last=drop_last)
     else:

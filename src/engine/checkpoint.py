@@ -1,6 +1,7 @@
 """Atomic checkpointing: best.pt + last.pt with full --resume support."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -31,11 +32,26 @@ def _source_commit() -> str:
         return "unknown"
 
 
+def source_fingerprint() -> str:
+    """Identify the code that actually ran, including changes outside the base commit."""
+    root = Path(__file__).resolve().parents[2]
+    files = [root / "train_model.py", root / "app.py", root / "requirements-lock.txt"]
+    for directory, pattern in (("src", "*.py"), ("scripts", "*.py"), ("configs", "*.yaml")):
+        files.extend((root / directory).rglob(pattern))
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        if path.is_file():
+            digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def checkpoint_provenance(config: dict, seed: int) -> dict:
     """Return reproducibility metadata stored with every training checkpoint."""
     props = torch.cuda.get_device_properties(0) if torch.cuda.is_available() else None
     return {
         "source_commit": _source_commit(),
+        "source_sha256": source_fingerprint(),
         "taxonomy_version": taxonomy_version(),
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "seed": int(seed),
@@ -56,6 +72,10 @@ def checkpoint_provenance(config: dict, seed: int) -> dict:
             "selection_metric": config.get("selection_metric"),
         },
         "split_definitions": config.get("split_definitions"),
+        "model_options": {k: config.get(k) for k in (
+            "backbone", "backbone_weights", "p2", "box_loss", "sampling", "geometric",
+            "align_flir", "flir_fold", "condition_supervision", "segmentation_supervision",
+            "lr_metric", "lr_patience")},
         "hardware": {
             "torch": str(torch.__version__),
             "cuda": str(torch.version.cuda) if torch.version.cuda else None,
@@ -176,7 +196,7 @@ def export_project_model(best_path, destination):
     # machine and can leak irrelevant local paths into reports.
     for key in ("flir_root", "m3fd_root", "kaist_root", "llvip_root",
                 "roadscene_root", "tno_root", "output_dir", "resume",
-                "init_checkpoint", "annotations"):
+                "init_checkpoint", "annotations", "fmb_root"):
         config.pop(key, None)
     config["exported_for_inference"] = True
     config["canonical_checkpoint"] = True
@@ -208,7 +228,7 @@ def inference_model(path=None, experiment=None, device="cpu"):
                        enable_seg_head=any(k.startswith("seg.") for k in state),
                        use_residual=any(k.startswith("fusion.residual_proj.") for k in state))
         for key in ("fpn_channels", "backbone", "fixed_ratio", "use_cross_attention",
-                    "use_residual", "enable_condition_head", "enable_seg_head", "dense_detection"):
+                    "use_residual", "p2", "enable_condition_head", "enable_seg_head", "dense_detection"):
             if key in config:
                 options[key] = config[key]
     model = build_model(config.get("exp", experiment or "E6"), pretrained=False, **options)

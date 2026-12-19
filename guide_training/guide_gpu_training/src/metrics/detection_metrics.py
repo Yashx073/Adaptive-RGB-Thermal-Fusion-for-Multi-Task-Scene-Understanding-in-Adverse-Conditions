@@ -14,6 +14,11 @@ import numpy as np
 import torch
 
 
+def copy_detection_target(boxes: torch.Tensor, labels: torch.Tensor) -> Dict[str, torch.Tensor]:
+    """Keep metric inputs on private CPU storage so each worker batch can be released."""
+    return {"boxes": boxes.to("cpu", copy=True), "labels": labels.to("cpu", copy=True)}
+
+
 def pairwise_iou(boxes1: torch.Tensor, boxes2: torch.Tensor) -> torch.Tensor:
     if boxes1.numel() == 0 or boxes2.numel() == 0:
         return torch.zeros((boxes1.shape[0], boxes2.shape[0]),

@@ -56,7 +56,8 @@ def test_regression_output_units(dense):
         torch.testing.assert_close(output, torch.full_like(output, expected))
 
 
-def test_validation_weights_sources_equally_and_respects_annotation_coverage(tmp_path):
+@pytest.mark.parametrize("selection", ["map50", "map50-95"])
+def test_validation_weights_sources_equally_and_respects_annotation_coverage(tmp_path, selection):
     # Two perfect pedestrian detections from one source, a missed car from the other.
     rect = torch.tensor([[0., 0., 12., 12.]])
     source_ids = ["pedestrian", "pedestrian", "vehicle"]
@@ -73,9 +74,17 @@ def test_validation_weights_sources_equally_and_respects_annotation_coverage(tmp
     meta = [{"dataset": name, "annotated_classes": [int(name == "vehicle")]} for name in source_ids]
     batch = {"batch_size": 3, "boxes": [rect] * 3, "labels": [torch.tensor([c]) for c in (0, 0, 1)], "meta": meta}
     trainer = Trainer(model, [], [batch], None, None, lambda *args: {"loss": torch.tensor(1.)},
-                      "cpu", str(tmp_path), {"dense_detection": True, "selection_metric": "map50"})
+                      "cpu", str(tmp_path), {"dense_detection": True, "selection_metric": selection})
     scores = trainer._validate(1)
     assert (scores["pedestrian_map50"], scores["vehicle_map50"], scores["map50"]) == (1., 0., .5)
+    if selection == "map50-95":
+        assert scores["map50-95"] == pytest.approx(.5)
+        assert trainer._update_best(scores, 1)
+        model.detection.decode = lambda *args: [(rect * .8, torch.tensor([1.]), torch.tensor([0])) for _ in source_ids]
+        weaker = trainer._validate(2)
+        assert weaker["map50"] == .5
+        assert weaker["map50-95"] == pytest.approx(.15)
+        assert not trainer._update_best(weaker, 2)
     if trainer.writer:
         trainer.writer.close()
 

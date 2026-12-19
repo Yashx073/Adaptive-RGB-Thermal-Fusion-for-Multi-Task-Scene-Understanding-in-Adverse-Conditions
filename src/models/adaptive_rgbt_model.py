@@ -28,34 +28,40 @@ class AdaptiveRGBTModel(nn.Module):
                  enable_condition_head: bool = True,
                  enable_seg_head: bool = False, shared_transformer: bool = True,
                  seg_classes=None, num_conditions=5, weather_aware=True, audited_weather=False,
-                 dense_detection=False):
+                 dense_detection=False, p2=False):
         super().__init__()
         self.experiment = experiment
         self.num_classes = int(num_classes)
         self.enable_condition_head = enable_condition_head
         self.enable_seg_head = enable_seg_head
 
-        self.rgb_encoder = RGBEncoder(backbone, pretrained, fpn_channels)
+        self.rgb_encoder = RGBEncoder(backbone, pretrained, fpn_channels, p2=p2)
         self.thermal_encoder = ThermalEncoder(backbone, pretrained, fpn_channels,
-                                              in_channels=1)
+                                              in_channels=1, p2=p2)
         self.quality = QualityEstimator(fpn_channels, fpn_channels, absolute_exposure=shared_transformer)
         self.weather_gate = (WeatherGatePrior(num_conditions if audited_weather and enable_condition_head else 0)
                              if weather_aware and experiment == "E6" else None)
         if weather_aware and shared_transformer and experiment == "E5":
             # Matched feature-only control: same gate and residual, no weather evidence.
             self.register_buffer("feature_only_log_prior", torch.zeros(()))
+        strides = (4, 8, 16, 32) if p2 else (8, 16, 32)
+        # Initialize common weights before variant-specific layers. Register in
+        # historical order so optimizer parameter IDs remain valid on resume.
+        detection = DetectionHead(fpn_channels, num_classes, strides=strides, dense_detection=dense_detection)
+        if shared_transformer:
+            heads = math.gcd(4, fpn_channels)
+            context = nn.Sequential(*[
+                SwinTransformerBlock(fpn_channels, heads, [4, 4], [shift, shift], mlp_ratio=2)
+                for shift in (0, 2)
+            ])
         self.fusion = FusionFactory(
             experiment, fpn_channels=fpn_channels,
             use_cross_attention=use_cross_attention,
             use_residual=use_residual,
-            fixed_ratio=fixed_ratio, contextual=shared_transformer)
+            fixed_ratio=fixed_ratio, contextual=shared_transformer, levels=detection.levels)
         if shared_transformer:
-            heads = math.gcd(4, fpn_channels)
-            self.context = nn.Sequential(*[
-                SwinTransformerBlock(fpn_channels, heads, [4, 4], [shift, shift], mlp_ratio=2)
-                for shift in (0, 2)
-            ])
-        self.detection = DetectionHead(fpn_channels, num_classes, dense_detection=dense_detection)
+            self.context = context
+        self.detection = detection
 
         if enable_condition_head:
             self.condition = SceneConditionHead(fpn_channels, num_conditions=num_conditions)

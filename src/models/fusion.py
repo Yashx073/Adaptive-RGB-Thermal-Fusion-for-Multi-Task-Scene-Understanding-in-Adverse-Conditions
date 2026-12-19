@@ -133,10 +133,11 @@ class _ScaleGate(nn.Module):
 class AdaptiveFusion(nn.Module):
     def __init__(self, mode: str = "quality_guided", fpn_channels: int = 128,
                  embed_dim: int = 32, use_cross_attention: bool = True,
-                 use_residual: bool = True, fixed_ratio: float = 0.5, contextual: bool = False):
+                 use_residual: bool = True, fixed_ratio: float = 0.5, contextual: bool = False, levels=LEVELS):
         super().__init__()
         assert mode in ("rgb_only", "thermal_only", "concat", "fixed_weight",
                         "adaptive_feature_only", "quality_guided"), mode
+        self.levels = levels
         self.mode = mode
         self.contextual = contextual and mode in ("adaptive_feature_only", "quality_guided")
         self.use_cross_attention = use_cross_attention and (mode == "quality_guided" or self.contextual)
@@ -149,19 +150,19 @@ class AdaptiveFusion(nn.Module):
         if mode == "concat":
             self.proj = nn.ModuleDict({
                 lvl: nn.Conv2d(2 * fpn_channels, fpn_channels, kernel_size=1)
-                for lvl in LEVELS})
+                for lvl in self.levels})
         if mode in ("adaptive_feature_only", "quality_guided"):
             self.gates = nn.ModuleDict({
                 lvl: _ScaleGate(fpn_channels, use_quality=(mode == "quality_guided" or self.contextual),
                                 embed_dim=embed_dim)
-                for lvl in LEVELS})
+                for lvl in self.levels})
         if mode == "quality_guided" or self.contextual:
             self.cross_attn = nn.ModuleDict({
-                lvl: _CrossModalAttn(fpn_channels, cbam=self.contextual) for lvl in LEVELS})
+                lvl: _CrossModalAttn(fpn_channels, cbam=self.contextual) for lvl in self.levels})
             if use_residual:
                 self.residual_proj = nn.ModuleDict({
                     lvl: nn.Conv2d(2 * fpn_channels, fpn_channels, kernel_size=1)
-                    for lvl in LEVELS})
+                    for lvl in self.levels})
 
     # ---------------------------------------------------------------- forward
     def forward(self, feats_r: Dict[str, torch.Tensor],
@@ -178,7 +179,7 @@ class AdaptiveFusion(nn.Module):
         fused: Dict[str, torch.Tensor] = {}
         alphas: Dict[str, Tuple[torch.Tensor, torch.Tensor]] = {}
 
-        for lvl in LEVELS:
+        for lvl in self.levels:
             F_r = feats_r[lvl]
             F_t = feats_t[lvl]
             if self.mode == "rgb_only":
@@ -221,7 +222,7 @@ class AdaptiveFusion(nn.Module):
 
         # global RGB:Thermal dynamic ratio (sums to 100)
         ratio_r = 0.0; ratio_t = 0.0; n = 0
-        for lvl in LEVELS:
+        for lvl in self.levels:
             ar, at = alphas[lvl]
             ratio_r = ratio_r + ar.mean()
             ratio_t = ratio_t + at.mean()
@@ -243,7 +244,7 @@ class AdaptiveFusion(nn.Module):
         entropy = 0.0
         n = 0
         mean_r = 0.0; mean_t = 0.0
-        for lvl in LEVELS:
+        for lvl in self.levels:
             ar, at = alphas[lvl]
             ar, at = ar.float(), at.float()
             balance = balance + (ar.mean() - 0.5) ** 2 + (at.mean() - 0.5) ** 2

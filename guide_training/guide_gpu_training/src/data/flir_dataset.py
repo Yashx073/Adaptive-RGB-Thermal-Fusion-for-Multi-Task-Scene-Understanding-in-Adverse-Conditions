@@ -201,6 +201,21 @@ def _sequence_aware_split(video_ids: List[str], seed: int = 42,
     return train_ids, val_ids, test_ids
 
 
+def development_fold(train, val, sizes, fold):
+    """Greedily balance frames over three video-disjoint development folds."""
+    videos = train | val
+    if fold not in range(3) or len(videos) < 3:
+        raise ValueError("FLIR cross-validation needs three development videos and fold 0, 1 or 2")
+    groups = [set() for _ in range(3)]
+    totals = [0, 0, 0]
+    for video in sorted(videos, key=lambda name: (-sizes[name], name)):
+        # Give every validation group a second sequence before adding a third.
+        index = min(range(3), key=lambda i: (len(groups[i]), totals[i]))
+        groups[index].add(video)
+        totals[index] += sizes[video]
+    return videos - groups[fold], groups[fold]
+
+
 class FLIRDataset(RGBTBaseDataset):
     """FLIR ADAS v2 loader supporting rgb_only / thermal_only / paired modes."""
 
@@ -209,7 +224,8 @@ class FLIRDataset(RGBTBaseDataset):
                  use_tiff: bool = True, thermal_stats_path: str = "data/thermal_stats.json",
                  recompute_stats: bool = False, stats_max_pixels: Optional[int] = None,
                  paired_splits_csv: str = "data/flir_paired_splits.csv",
-                 paired_seed: int = 42):
+                 paired_seed: int = 42, flir_fold=None):
+        self.flir_fold = flir_fold
         self.flir_root = flir_root
         self.pairing_map_path = pairing_map_path
         self.mode = mode
@@ -331,6 +347,10 @@ class FLIRDataset(RGBTBaseDataset):
         train_ids, val_ids, test_ids = _sequence_aware_split(
             list(by_video.keys()), seed=self.paired_seed)
 
+        if self.flir_fold is not None:
+            sizes = {video: len(entries) for video, entries in by_video.items()}
+            train_ids, val_ids = development_fold(train_ids, val_ids, sizes, self.flir_fold)
+        self.video_splits = dict(train=sorted(train_ids), val=sorted(val_ids), test=sorted(test_ids))
         split_of = {}
         for vid in train_ids:
             split_of[vid] = "train"
@@ -339,22 +359,23 @@ class FLIRDataset(RGBTBaseDataset):
         for vid in test_ids:
             split_of[vid] = "test"
 
-        # Write sequence-aware paired splits csv.
-        os.makedirs(os.path.dirname(self.paired_splits_csv) or ".", exist_ok=True)
-        from tempfile import NamedTemporaryFile
-        with NamedTemporaryFile("w", newline="", dir=os.path.dirname(self.paired_splits_csv) or ".", delete=False) as f:
-            wcsv = csv.writer(f)
-            wcsv.writerow(["split", "video_id", "rgb_file", "thermal_file",
-                           "rgb_path", "thermal_path", "num_frames"])
-            for vid in sorted(by_video):
-                sp = split_of[vid]
-                entries = sorted(by_video[vid], key=lambda e: e["frame_index"] or 0)
-                wcsv.writerow([sp, vid, entries[0]["rgb_fn"], entries[0]["th_fn"],
-                               os.path.join(SPLIT_FOLDERS[("test", "rgb")], entries[0]["rgb_fn"]),
-                               os.path.join(SPLIT_FOLDERS[("test", "thermal")], entries[0]["th_fn"]),
-                               len(entries)])
+        # A training or evaluation run can opt out of writing any manifest.
+        if self.paired_splits_csv and self.flir_fold is None:
+            os.makedirs(os.path.dirname(self.paired_splits_csv) or ".", exist_ok=True)
+            from tempfile import NamedTemporaryFile
+            with NamedTemporaryFile("w", newline="", dir=os.path.dirname(self.paired_splits_csv) or ".", delete=False) as f:
+                wcsv = csv.writer(f)
+                wcsv.writerow(["split", "video_id", "rgb_file", "thermal_file",
+                               "rgb_path", "thermal_path", "num_frames"])
+                for vid in sorted(by_video):
+                    sp = split_of[vid]
+                    entries = sorted(by_video[vid], key=lambda e: e["frame_index"] or 0)
+                    wcsv.writerow([sp, vid, entries[0]["rgb_fn"], entries[0]["th_fn"],
+                                   os.path.join(SPLIT_FOLDERS[("test", "rgb")], entries[0]["rgb_fn"]),
+                                   os.path.join(SPLIT_FOLDERS[("test", "thermal")], entries[0]["th_fn"]),
+                                   len(entries)])
 
-        os.replace(f.name, self.paired_splits_csv)
+            os.replace(f.name, self.paired_splits_csv)
 
         # Load annotation indexes for boxes (RGB side is authoritative for boxes).
         rgb_images, rgb_anns_by_id, _ = _load_coco(self.flir_root, "video_rgb_test")

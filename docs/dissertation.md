@@ -18,7 +18,7 @@ Use video-grouped splits and one validation criterion per experiment. Apply pair
 
 ## 5. Dataset description
 
-The FLIR mapping yields 3,749 pairs across eight source videos. Six videos train the fusion model, one selects the checkpoint and one supplies the held-out evaluation. External pedestrian benchmarks restrict evaluation to the person class. M3FD contributes only mapped classes for its detection evaluation. Its local VOC XML files supply object boxes. Audited pixel masks and weather/visibility annotations must be obtained for the corresponding supervised experiments.
+The FLIR mapping yields 3,749 pairs across eight source videos. Six videos train the fusion model, one selects the checkpoint and one supplies the held-out evaluation. External pedestrian benchmarks restrict evaluation to the person class. M3FD contributes only mapped classes for its detection evaluation. Its local VOC XML files supply object boxes. The independent FMB source supplies 1,037 training, 183 validation and 280 test image pairs with indexed masks. Its decoder uses a separate 15-class taxonomy. The project reserves LLVIP for zero-shot pedestrian testing. Weather and visibility targets still need human review.
 
 ## 6. Model architecture
 
@@ -26,7 +26,7 @@ The proposed model computes quality descriptors from image and feature statistic
 
 ## 7. Experimental results
 
-Local trials verified training and loading a joint model using generated label fixtures and demonstrating detection on a held-out FLIR frame using a small checkpoint. These checks establish that the software delivers the expected outputs. Quantitative research results are pending. The [results record](results.md) specifies the metrics and outstanding evidence.
+The 200-epoch mixed detector reached its best equal-source validation mAP50 of 39.26% at epoch 15. Its FLIR, M3FD, KAIST and LLVIP test scores were 8.42%, 32.63%, 49.42% and 45.02% mAP50 respectively. The FLIR alignment audit on 338 validation frames reduced missed small objects from 282 to 123, while mean AP over ten IoU thresholds declined from 10.00% to 9.00%. Repeating the comparison with three grouped development folds will test sensitivity to video selection. A one-batch joint check verified semantic supervision with real FMB masks and a separate synthetic condition task. The [results record](results.md) specifies the metrics and outstanding evidence.
 
 ## 8. Discussion
 
@@ -38,4 +38,4 @@ The implementation supports a controlled test of quality-guided RGB–thermal fu
 
 ## 10. Future scope
 
-The immediate research dependency is independently audited pixel and scene labels. After the primary study, deployment-oriented work could evaluate quantization, TensorRT and end-to-end sensor latency on a specified edge device. These extensions lie beyond the current experimental claims.
+The next experiments require full supervised FMB training, independent review of scene labels and matched detector comparisons. After the primary study, deployment-oriented work could evaluate quantization, TensorRT and end-to-end sensor latency on a specified edge device. These extensions lie beyond the current experimental claims.

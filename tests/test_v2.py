@@ -1,0 +1,155 @@
+"""Regression checks for alignment, small targets and multi-source supervision."""
+from io import BytesIO
+import json
+import sys
+from zipfile import ZipFile
+
+import numpy as np
+from PIL import Image
+import pytest
+import torch
+
+from scripts import run_v2
+from src.data.base_dataset import Sample
+from src.data.dataloader import sampling_weights
+from src.data.flir_dataset import _sequence_aware_split, development_fold
+from src.data.fmb_dataset import FMBPairs
+from src.data.registration import estimate_registration, Registration
+from src.data.transforms import TransformPipeline
+from src.engine.checkpoint import inference_model
+from src.losses.multitask_loss import MultiTaskLoss
+from src.models.adaptive_rgbt_model import build_model
+
+
+def test_folds_partition_every_development_video_and_freeze_test():
+    sizes = {f"video{i}": count for i, count in enumerate([208, 338, 226, 428, 411, 540, 565, 1033])}
+    train, val, test = _sequence_aware_split(list(sizes))
+    seen = set()
+    for fold in range(3):
+        training, validation = development_fold(train, val, sizes, fold)
+        assert training.isdisjoint(validation)
+        assert test.isdisjoint(training | validation)
+        assert len(validation) >= 2 and validation.isdisjoint(seen)
+        seen.update(validation)
+    assert seen == train | val
+
+
+def test_registration_uses_pixels_and_preserves_depth():
+    rgb = np.zeros((160, 160), dtype=np.uint8)
+    rgb[30:98, 50:75] = 193
+    rgb[15:45, 100:140] = 92
+    thermal = np.roll(rgb, 10, axis=1).astype(np.uint16) * 67 + 7200
+    visible = Image.fromarray(rgb).convert("RGB")
+    infrared = Image.fromarray(thermal)
+    registration = estimate_registration(visible, infrared, 160)
+    assert registration.dx == pytest.approx(-10, abs=1)
+    corrected = np.asarray(registration.warp(infrared, 7200))
+    assert corrected.dtype == np.uint16
+    assert corrected[40, 51] == 193 * 67 + 7200
+    assert estimate_registration(visible, Image.new("L", (160, 160)), 160) == Registration()
+
+
+def test_zoom_and_flip_keep_mask_and_box_in_sync():
+    mask = np.zeros((128, 128), dtype=np.uint8)
+    mask[35:75, 35:85] = 3
+    item = dict(rgb=Image.fromarray(mask).convert("RGB"), thermal=Image.fromarray(mask),
+                mask=Image.fromarray(mask), labels=[2], boxes_xyxy=[[35, 35, 85, 75]], weather="clear")
+    transformed = TransformPipeline(128, "train", hflip_prob=1., geometric=True, seed=4)(item)
+    ys, xs = torch.where(transformed["mask"] == 3)
+    assert transformed["boxes"][0].tolist() == pytest.approx(
+        [xs.min().item(), ys.min().item(), xs.max().item()+1, ys.max().item()+1], abs=1)
+    assert transformed["labels"].tolist() == [2]
+
+
+def test_rare_frames_upweighted_with_equal_total_source_weight():
+    samples = [Sample(str(i), "", "", labels=[0], dataset="flir") for i in range(30)]
+    samples.append(Sample("rare", "", "", labels=[10], dataset="flir"))
+    samples.append(Sample("kaist", "", "", labels=[], dataset="kaist"))
+    weights = sampling_weights(samples, "source-class")
+    assert sum(weights[:-1]) == pytest.approx(weights[-1])
+    assert weights[0] < weights[-2] <= 4 * weights[0]
+
+
+@pytest.mark.parametrize("loss", ["iou", "diou", "giou"])
+def test_p2_supervises_tiny_box_and_masks_semantic_only_images(loss):
+    cls = [torch.zeros(2, 2, n, n, requires_grad=True) for n in (8, 4, 2, 1)]
+    box = [torch.ones(2, 4, n, n, requires_grad=True) for n in (8, 4, 2, 1)]
+    cent = [torch.zeros(2, 1, n, n) for n in (8, 4, 2, 1)]
+    targets = [dict(boxes=torch.tensor([[4., 4., 8., 8.]]), labels=torch.tensor([1])),
+               dict(boxes=torch.empty(0, 4), labels=torch.empty(0, dtype=torch.long), annotated_classes=[])]
+    criterion = MultiTaskLoss(num_classes=2, dense_detection=True, p2=True, box_loss=loss)
+    value, info = criterion.det(cls, box, cent, targets)
+    assert info["num_pos"] == 1
+    value.backward()
+    assert box[0].grad[0].abs().sum() > 0
+    assert all(torch.isfinite(x.grad).all() and not x.grad[1].any() for x in cls)
+
+
+def test_fmb_native_ids_split_and_detection_mask(tmp_path):
+    with ZipFile(tmp_path / "train.zip", "w") as bundle:
+        for index in range(10):
+            for source, mode, value in (("Visible", "RGB", 240), ("Infrared", "L", 51), ("Label", "L", 14)):
+                encoded = BytesIO()
+                Image.new(mode, (10, 10), value).save(encoded, format="PNG")
+                bundle.writestr(f"train/{source}/{index}.png", encoded.getvalue())
+    train, val = (FMBPairs(tmp_path, split) for split in ("train", "val"))
+    assert {s.sample_id for s in train.samples}.isdisjoint(s.sample_id for s in val.samples)
+    assert len(train) + len(val) == 10
+    assert train[0]["annotated_classes"] == []
+    assert val[0]["mask"].getextrema() == (14, 14)
+
+
+def test_p2_joint_checkpoint_round_trip(tmp_path):
+    model = build_model("E6", pretrained=False, fpn_channels=16, dense_detection=True,
+                        p2=True, enable_seg_head=True, seg_classes=15, num_conditions=7).eval()
+    path = tmp_path / "joint.pt"
+    torch.save({"config": dict(exp="E6", dense_detection=True, p2=True), "model": model.state_dict()}, path)
+    restored, _ = inference_model(path)
+    with torch.no_grad():
+        output = restored(torch.rand(1, 3, 128, 128), torch.rand(1, 1, 128, 128))
+    assert restored.detection.strides == [4, 8, 16, 32]
+    assert output["cls"][0].shape[-2:] == (32, 32)
+    assert output["seg"].shape == (1, 15, 128, 128)
+    assert output["cond_logits"].shape == (1, 7)
+
+
+@pytest.mark.parametrize("stage, variant", [("matched", "E5"), ("references", "yolo-rgb")])
+def test_study_holdout_only_scores_completed_validation_winners(tmp_path, monkeypatch, stage, variant):
+    commands = []
+
+    def fake_run(script, *args):
+        commands.append((script, args))
+        out = args[args.index("--output-dir") + 1]
+        if script == "compare_detectors":
+            out /= variant
+        if script == "train" or "--validation-only" in args:
+            trial = out / variant if script == "train" else out
+            (trial / "checkpoints").mkdir(parents=True)
+            (trial / "checkpoints/best.pt").touch()
+        if script != "train":
+            split = "test" if "--test-only" in args or "test" in args else "val"
+            out.mkdir(parents=True, exist_ok=True)
+            result = dict.fromkeys(run_v2.METRICS, .5)
+            result["num_images"] = 10
+            (out / f"flir_{split}_metrics.json").write_text(json.dumps(result))
+
+    monkeypatch.setattr(run_v2, "run", fake_run)
+    argv = ["run_v2", stage, "--seeds", "42", "--variants", variant, "--output-dir", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", argv + ["--split", "test"])
+    with pytest.raises(SystemExit):
+        run_v2.main()
+    assert not commands
+    monkeypatch.setattr(sys, "argv", argv)
+    run_v2.main()
+    assert all("test" not in args and "--test-only" not in args for _, args in commands)
+    commands.clear()
+    monkeypatch.setattr(sys, "argv", argv + ["--split", "test"])
+    run_v2.main()
+    assert len(commands) == 1
+    script, args = commands[0]
+    if stage == "matched":
+        assert script == "evaluate" and "test" in args
+    else:
+        assert script == "compare_detectors" and "--test-only" in args
+    for split, path in [("val", "summary.json"), ("test", "test/summary.json")]:
+        assert json.loads((tmp_path / stage / path).read_text())["runs"][0]["split"] == split

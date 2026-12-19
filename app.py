@@ -87,6 +87,7 @@ def load_model(ckpt_path, exp="E6"):
     normalization = config.get("thermal_normalization", "legacy" if ckpt_path else "by_bit_depth")
     _TF = TransformPipeline(config.get("input_size", INPUT_SIZE), "val", thermal_mean=TMEAN, thermal_std=TSTD,
                             thermal_normalization=normalization,
+                            align_flir=config.get("align_flir", False),
                             include_gate_thermal=model.weather_preview and normalization == "legacy")
     model.demo_config = config
     _MODEL, _MODEL_CKPT = model, ckpt_path
@@ -99,7 +100,7 @@ with open("configs/class_mappings.yaml") as f:
 CLASS_NAMES = [taxonomy[i] for i in range(len(taxonomy))]
 
 
-def _run_inference(model, rgb_pil, thermal_pil, rgb_corr, th_corr, sev, ckpt_path):
+def _run_inference(model, rgb_pil, thermal_pil, rgb_corr, th_corr, sev, ckpt_path, confidence=.25, nms_iou=.5, flir=True):
     """Returns (rgb_disp, thermal_disp, det_img, gate_img, ratio_txt, cond_txt,
     latency_ms, mode_note)."""
     import json
@@ -108,7 +109,7 @@ def _run_inference(model, rgb_pil, thermal_pil, rgb_corr, th_corr, sev, ckpt_pat
     th_c, _ = corrupt_thermal(thermal_pil, th_corr, sev, seed=7)
     sample = {"rgb": rgb_c.convert("RGB"), "thermal": th_c,
               "boxes_xyxy": [], "labels": [], "orig_size": rgb_c.size,
-              "scene_condition": "clear_day", "sample_id": "demo", "dataset": "demo",
+              "scene_condition": "clear_day", "sample_id": "demo", "dataset": "flir" if flir else "demo",
               "split": "demo", "sequence_id": None, "has_boxes": False, "has_mask": False,
               "thermal_is_tiff": False}
     item = _TF(dict(sample))
@@ -127,8 +128,8 @@ def _run_inference(model, rgb_pil, thermal_pil, rgb_corr, th_corr, sev, ckpt_pat
         torch.cuda.synchronize()
     dt = (time.perf_counter() - t0) * 1000.0
 
-    strides = (8, 16, 32)
-    dets = model.detection.decode(out["cls"], out["box"], out["cent"], strides)
+    strides = model.detection.strides
+    dets = model.detection.decode(out["cls"], out["box"], out["cent"], strides, score_thr=confidence, nms_thr=nms_iou)
     boxes, scores, labels = dets[0]
 
     rgb_img = _denorm_rgb(rgb)[0]
@@ -137,7 +138,7 @@ def _run_inference(model, rgb_pil, thermal_pil, rgb_corr, th_corr, sev, ckpt_pat
 
     # Grad-CAM: fused P3 driven by top detection score
     activation = out["fused"]["P3"]
-    gradient, = torch.autograd.grad(out["cls"][0][0].max(), activation)
+    gradient, = torch.autograd.grad(out["cls"][model.detection.levels.index("P3")][0].max(), activation)
     alpha = gradient.mean(dim=(2, 3), keepdim=True)
     cam = (alpha * activation.detach()).sum(dim=1, keepdim=True).relu()
     cam = torch.nn.functional.interpolate(cam, size=(H,W), mode="bilinear",
@@ -148,7 +149,7 @@ def _run_inference(model, rgb_pil, thermal_pil, rgb_corr, th_corr, sev, ckpt_pat
     # gate maps
     alphas = out["alphas"]
     ar_maps, at_maps = [], []
-    for lvl in ("P3","P4","P5"):
+    for lvl in model.detection.levels:
         ar, at = alphas[lvl]
         ar_maps.append(torch.nn.functional.interpolate(ar, size=(H,W), mode="bilinear",
                                                        align_corners=False)[0,0].detach().cpu().numpy())
@@ -165,17 +166,26 @@ def _run_inference(model, rgb_pil, thermal_pil, rgb_corr, th_corr, sev, ckpt_pat
     cond_txt = "No supervised scene prediction in this checkpoint"
     if config.get("condition_supervision") == "synthetic":
         cond_txt = "Synthetic condition: " + CONDITIONS[out["cond_logits"][0].argmax().item()]
+    if config.get("condition_supervision") == "simulated_weather":
+        from src.data.supervision import SIMULATED
+        score, index = out["cond_logits"][0].softmax(0).max(0)
+        cond_txt = f"Simulated condition model: {SIMULATED[index.item()]} ({score.item():.1%})"
     if config.get("condition_supervision") == "audited":
         from src.data.supervision import WEATHER
-        cond_txt = f"{WEATHER[out['cond_logits'][0].argmax().item()]}, visibility {out['visibility'].item():.2f}/1"
+        score, index = out["cond_logits"][0].softmax(0).max(0)
+        cond_txt = f"{WEATHER[index.item()]} ({score.item():.1%}), visibility {out['visibility'].item():.2f}/1"
     mask = None
-    if config.get("segmentation_supervision") == "indexed_masks":
+    if config.get("segmentation_supervision") in ("indexed_masks", "fmb"):
         ids = out["seg"][0].detach().argmax(0).cpu().numpy()
         # VOC palette, with index zero reserved for background.
         colors = [[sum(((i >> (3 * bit + channel)) & 1) << (7 - bit) for bit in range(3))
                    for channel in range(3)] for i in range(len(CLASS_NAMES) + 1)]
         mask = np.asarray(colors, dtype=np.uint8)[ids]
     mode_note = f"Checkpoint {ckpt_path}" if ckpt_path else "Demo with randomly initialized weights"
+    if config.get("segmentation_supervision") == "fmb":
+        mode_note += " · Native FMB mask IDs (0–14)"
+    if item.get("registration") is not None:
+        mode_note += " · FLIR thermal registration enabled"
     if model.weather_preview:
         mode_note += " · Image-quality gate applied to legacy weights for this preview"
 
@@ -207,6 +217,11 @@ def build_demo():
             run_btn = gr.Button("Run inference", variant="primary")
 
         with gr.Row():
+            confidence = gr.Slider(.05, .95, value=.25, step=.01, label="Detection confidence")
+            nms_iou = gr.Slider(.1, .95, value=.5, step=.05, label="NMS overlap")
+            flir = gr.Checkbox(value=True, label="FLIR input (use checkpoint alignment)")
+
+        with gr.Row():
             ratio_out = gr.Textbox(label="Dynamic ratio", interactive=False)
             cond_out = gr.Textbox(label="Scene condition & visibility", interactive=False)
             lat_out = gr.Textbox(label="Latency (ms)", interactive=False)
@@ -219,7 +234,7 @@ def build_demo():
         seg_out = gr.Image(label="Semantic classes (requires a mask-trained checkpoint)")
         mode_note = gr.Textbox(label="Mode", interactive=False)
 
-        def on_run(rgb, thermal, rc, tc, sv):
+        def on_run(rgb, thermal, rc, tc, sv, conf, nms, is_flir):
             ckpt = DEFAULT_CKPT
             if rgb is None or thermal is None:
                 return (None,)*6 + ("Please upload both RGB and Thermal images.", None)
@@ -228,13 +243,13 @@ def build_demo():
             except Exception as e:
                 return (None,)*6 + (f"Model load error: {e}", None)
             try:
-                res = _run_inference(_MODEL, rgb, thermal, rc, tc, sv, ckpt)
+                res = _run_inference(_MODEL, rgb, thermal, rc, tc, sv, ckpt, conf, nms, is_flir)
                 return res
             except Exception as e:
                 return (None,)*6 + (f"Inference error: {e}", None)
 
         run_btn.click(on_run,
-                      inputs=[rgb_in, th_in, rgb_corr, th_corr, sev],
+                      inputs=[rgb_in, th_in, rgb_corr, th_corr, sev, confidence, nms_iou, flir],
                       outputs=[det_out, cam_out, gate_out, ratio_out, cond_out, lat_out, mode_note, seg_out])
 
     return demo

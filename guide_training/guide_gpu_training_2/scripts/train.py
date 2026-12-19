@@ -18,7 +18,9 @@ from pathlib import Path
 import numpy as np
 import yaml
 from itertools import islice
-from src.data.supervision import AnnotatedPairs, WEATHER
+from src.data.supervision import AnnotatedPairs, WEATHER, SIMULATED
+from src.data.fmb_dataset import FMBPairs, JointPairs
+from src.engine.options import add_experiment_options
 from src.data.m3fd_dataset import M3FDDataset
 from src.data.kaist_dataset import KAISTDataset
 from src.data.mixed_dataset import MixedPairs
@@ -40,16 +42,28 @@ THERMAL_STATS = "data/thermal_stats.json"
 
 
 class _Wrap(torch.utils.data.Dataset):
-    def __init__(self, base, tf, synthetic_conditions=False):
+    def __init__(self, base, tf, synthetic_conditions=False, simulate_weather=False):
+        self.simulate_weather = simulate_weather
+        self.epoch = 0
         self.synthetic_conditions = synthetic_conditions
         self.base = base
         self.tf = tf
         self.split = getattr(base, "split", "train")
+    def set_epoch(self, epoch, seed):
+        self.epoch = epoch
+        self.tf._rng = random.Random(seed + epoch)
+
     def __len__(self):
         return len(self.base)
     def __getitem__(self, i):
         sample = self.base[i]
-        if self.synthetic_conditions:
+        if self.simulate_weather:
+            effect = SIMULATED[(i + self.epoch) % len(SIMULATED)]
+            severity = ("low", "medium", "high")[(i // len(SIMULATED) + self.epoch) % 3]
+            sample = corrupt_sample(sample, None if effect == "unaltered" else effect,
+                                    severity=severity, seed=i + 10007 * self.epoch)
+            sample.update(scene_condition=effect, simulated_weather=True)
+        elif self.synthetic_conditions:
             settings = [(None, None), ("darkness", None), ("fog", None),
                         (None, "contrast_compress"), ("fog", "contrast_compress")]
             rgb, thermal = settings[i % len(settings)]
@@ -60,6 +74,7 @@ class _Wrap(torch.utils.data.Dataset):
 class _Limited:
     def __init__(self, loader, max_batches):
         self.sampler = loader.sampler
+        self.dataset = loader.dataset
         self.loader = loader
         self.max_batches = max_batches
     def __iter__(self):
@@ -85,7 +100,7 @@ def main():
     ap.add_argument("--audited-weather", action="store_true")
     ap.add_argument("--init-checkpoint", help="Initialize matching weights for supervised adaptation")
     ap.add_argument("--input-size", type=int, default=512)
-    ap.add_argument("--backbone", default="resnet18", choices=["resnet18","resnet34"])
+    add_experiment_options(ap)
     ap.add_argument("--fpn-channels", type=int, default=64)
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--dense-detection", action="store_true", help="Use center-sampled FCOS targets and validation-driven training")
@@ -120,6 +135,20 @@ def main():
     ap.add_argument("--no-condition-head", action="store_false", dest="enable_condition_head")
     ap.add_argument("--enable-seg-head", action="store_true", default=False)
     args = ap.parse_args()
+    if args.lr_patience < 0:
+        ap.error("--lr-patience must be nonnegative")
+    if args.simulate_weather and (args.audited_weather or args.enable_condition_head):
+        ap.error("Choose one condition supervision mode")
+    if args.simulate_weather:
+        args.enable_condition_head = True
+    if args.fmb_root and (args.enable_seg_head or args.lambda_seg > 0):
+        ap.error("Native FMB masks and project masks have different class IDs. Use separate runs.")
+    if args.fmb_root:
+        args.enable_seg_head = True
+    if args.sampling != "shuffle" and args.distributed:
+        ap.error("Balanced sampling requires single-GPU training")
+    if args.flir_fold is not None and args.dataset not in ("flir", "mixed"):
+        ap.error("A FLIR fold requires FLIR data")
     if args.patience < 0:
         ap.error("--patience must be nonnegative")
     if args.num_workers < 0:
@@ -135,7 +164,7 @@ def main():
         args.lambda_seg = 1.0
     if args.audited_weather:
         args.enable_condition_head = True
-    if bool(args.annotations) != (args.enable_seg_head or args.audited_weather):
+    if bool(args.annotations) != ((args.enable_seg_head and not args.fmb_root) or args.audited_weather):
         ap.error("Supply --annotations with --enable-seg-head and/or --audited-weather")
     paths = yaml.safe_load(Path(args.paths_config).read_text())[args.profile]
     args.flir_root = args.flir_root or paths["flir"]
@@ -171,11 +200,14 @@ def main():
     if args.paired_baselines:
         mode = "paired"
 
+    if mode != "paired" and (args.flir_fold is not None or args.align_flir or args.fmb_root):
+        ap.error("Use --paired-baselines for these FLIR options")
     split_counts = {}
+    flir_videos = {}
     def make_split(split):
         if args.dataset == "mixed":
             roots = {name: getattr(args, name + "_root") or paths[name] for name in ("flir", "m3fd", "kaist")}
-            ds = MixedPairs(roots, split, args.input_size)
+            ds = MixedPairs(roots, split, args.input_size, args.flir_fold)
             split_counts[split] = ds.source_sizes
             print(f"{split} paired samples: {ds.source_sizes}", flush=True)
         elif args.dataset == "m3fd":
@@ -186,16 +218,26 @@ def main():
             ds = KAISTDataset(root, split=split, input_size=args.input_size,
                               build_manifest=False, partition_train=split in ("train", "val"))
         else:
-            ds = FLIRDataset(args.flir_root, mode=mode, split=split, input_size=args.input_size)
+            ds = FLIRDataset(args.flir_root, mode=mode, split=split, input_size=args.input_size,
+                             paired_splits_csv=None, flir_fold=args.flir_fold)
+        if hasattr(ds, "video_splits"):
+            flir_videos.update(ds.video_splits)
         if args.dataset != "mixed":
             split_counts[split] = {args.dataset: len(ds)}
             print(f"{split} samples: {len(ds)} ({args.dataset})", flush=True)
         if args.annotations:
-            ds = AnnotatedPairs(ds, args.annotations, masks=args.enable_seg_head, weather=args.audited_weather,
+            project_masks = args.enable_seg_head and not args.fmb_root
+            ds = AnnotatedPairs(ds, args.annotations, masks=project_masks, weather=args.audited_weather,
                                 labelled_only=args.dataset != "mixed")
-            for field, enabled in (("mask_path", args.enable_seg_head), ("weather", args.audited_weather)):
+            for field, enabled in (("mask_path", project_masks), ("weather", args.audited_weather)):
                 if enabled and not any(field in row for row in ds.labels.values()):
                     ap.error(f"No reviewed {field} labels for {split}")
+            if args.dataset != "mixed":
+                split_counts[split][args.dataset] = len(ds)
+        if args.fmb_root:
+            semantic = FMBPairs(args.fmb_root, split)
+            split_counts[split]["fmb"] = len(semantic)
+            ds = JointPairs(ds, semantic)
         return ds
 
     train_ds, val_ds = make_split("train"), make_split("val")
@@ -212,6 +254,14 @@ def main():
         args.dense_detection = saved.get("dense_detection", False)
         shared_transformer = any(k.startswith("context.") for k in previous_state)
         if args.resume:
+            for field, default in (("flir_fold", None), ("p2", False), ("align_flir", False),
+                                   ("sampling", "shuffle"), ("box_loss", "iou"), ("geometric", False),
+                                   ("simulate_weather", False), ("audited_weather", False),
+                                   ("backbone", "resnet18"), ("seed", 42)):
+                if saved.get(field, default) != getattr(args, field):
+                    ap.error(f"Resume requires the original {field} setting")
+            if bool(saved.get("fmb_root")) != bool(args.fmb_root):
+                ap.error("Resume requires the original FMB setting")
             if previous.get("config", {}).get("dataset", "flir") != args.dataset:
                 ap.error("Resume requires the same training datasets as the saved run")
             args.backbone_weights = saved.get("backbone_weights", "random")
@@ -223,18 +273,34 @@ def main():
         if previous.get("config", {}).get("exp", args.exp) != args.exp:
             ap.error("Checkpoint belongs to another experiment")
         del previous
-    synthetic_conditions = args.enable_condition_head and not args.audited_weather
-    tf_train = TransformPipeline(args.input_size, "train",
+    if (args.p2 or args.box_loss != "iou") and not args.dense_detection:
+        ap.error("Use --dense-detection for P2 or alternative box losses")
+    synthetic_conditions = args.enable_condition_head and not (args.audited_weather or args.simulate_weather)
+    tf_train = TransformPipeline(args.input_size, "train", align_flir=args.align_flir, geometric=args.geometric,
                                  thermal_mean=tmean, thermal_std=tstd, seed=args.seed, thermal_normalization=normalization)
-    tf_val = TransformPipeline(args.input_size, "val",
+    tf_val = TransformPipeline(args.input_size, "val", align_flir=args.align_flir,
                                thermal_mean=tmean, thermal_std=tstd, seed=args.seed, thermal_normalization=normalization)
 
+    smoke_check = args.max_batches == 1 and args.epochs == 1
+    sampling = args.sampling
+    if args.fmb_root and smoke_check:
+        if args.batch_size < 2 or args.distributed:
+            ap.error("Use one GPU and batch size >= 2 for a joint FMB smoke test")
+        # Random draws can omit the semantic source completely in a one-batch run.
+        def joint_batch(ds):
+            indices = [len(ds.datasets[0]), *range(args.batch_size - 1)]
+            subset = torch.utils.data.Subset(ds, indices)
+            subset.split = ds.split
+            return subset
+        train_ds, val_ds = joint_batch(train_ds), joint_batch(val_ds)
+        sampling = "shuffle"
+
     train_loader, _ = make_dataloader(
-        _Wrap(train_ds, tf_train, synthetic_conditions), batch_size=args.batch_size, shuffle=True,
+        _Wrap(train_ds, tf_train, synthetic_conditions, args.simulate_weather), sampling=sampling, batch_size=args.batch_size, shuffle=True,
         num_workers=args.num_workers, distributed=args.distributed, seed=args.seed,
         drop_last=False if args.dataset == "mixed" and args.dense_detection and not args.matched_budget else None)
     val_loader, _ = make_dataloader(
-        _Wrap(val_ds, tf_val, synthetic_conditions), batch_size=args.batch_size, shuffle=False,
+        _Wrap(val_ds, tf_val, synthetic_conditions, args.simulate_weather), batch_size=args.batch_size, shuffle=False,
         num_workers=args.num_workers, distributed=False, seed=args.seed)
 
     if not len(train_loader) or not len(val_loader):
@@ -251,14 +317,15 @@ def main():
         val_loader = _Limited(val_loader, max(1, args.max_batches // 2))
 
     model = build_model(args.exp, num_classes=15, fpn_channels=args.fpn_channels,
-                        backbone=args.backbone, dense_detection=args.dense_detection,
+                        backbone=args.backbone, dense_detection=args.dense_detection, p2=args.p2,
                         pretrained=args.backbone_weights == "imagenet" and previous_state is None,
                         use_cross_attention=args.use_cross_attention,
                         use_residual=args.use_residual,
                         fixed_ratio=args.fixed_ratio,
                         enable_condition_head=args.enable_condition_head,
                         enable_seg_head=args.enable_seg_head, shared_transformer=shared_transformer,
-                        num_conditions=len(WEATHER) if args.audited_weather else 5,
+                        seg_classes=15 if args.fmb_root else None,
+                        num_conditions=len(SIMULATED) if args.simulate_weather else len(WEATHER) if args.audited_weather else 5,
                         weather_aware=weather_aware, audited_weather=args.audited_weather).to(device)
     if args.init_checkpoint:
         # New supervision heads may have different output vocabularies.
@@ -283,30 +350,55 @@ def main():
         model = DDP(model, find_unused_parameters=True, device_ids=[args.local_rank] if device == "cuda" else None)
 
     criterion = MultiTaskLoss(num_classes=15, lambda_cond=args.lambda_cond, dense_detection=args.dense_detection,
-                              lambda_seg=args.lambda_seg,
+                              lambda_seg=args.lambda_seg, p2=args.p2, box_loss=args.box_loss,
                               lambda_gate=args.lambda_gate)
     optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scheduler = (ReduceLROnPlateau(optimizer, mode="min", factor=.5, patience=5, min_lr=1e-6)
-                 if args.dense_detection else CosineAnnealingLR(optimizer, T_max=args.epochs))
 
     out_dir = os.path.join(args.output_dir, args.exp)
     os.makedirs(out_dir, exist_ok=True)
     # A one-batch smoke check can contain only background. AP then has no denominator.
-    smoke_check = args.max_batches == 1 and args.epochs == 1
-    select_by_ap = args.dense_detection and not (args.enable_condition_head or args.enable_seg_head or smoke_check)
-    if args.resume and args.dense_detection and saved["selection_metric"] != ("map50" if select_by_ap else "loss"):
+    joint = args.enable_condition_head or args.enable_seg_head
+    selection = args.selection_metric
+    if selection == "auto":
+        selection = "map50" if args.dense_detection and not joint else "loss"
+    if smoke_check:
+        selection = "loss"
+    if selection != "loss" and (not args.dense_detection or joint):
+        ap.error("AP selection requires dense detection-only training")
+    if args.resume and args.dense_detection and saved["selection_metric"] != selection:
         ap.error("Use a fresh output directory when changing the validation checkpoint metric.")
-    config = dict(vars(args), selection_metric="map50" if select_by_ap else "loss",
+    # Match the learning-rate signal to checkpoint selection. Legacy resumes
+    # retain their loss-based scheduler state.
+    lr_metric = selection
+    if args.resume:
+        lr_metric = saved.get("lr_metric", "loss")
+    if args.dense_detection:
+        scheduler = ReduceLROnPlateau(optimizer, mode="min" if lr_metric == "loss" else "max",
+                                      factor=.5, patience=args.lr_patience, min_lr=1e-6, threshold=0.)
+    else:
+        scheduler = CosineAnnealingLR(optimizer, T_max=args.epochs)
+    condition = None
+    if args.simulate_weather:
+        condition = "simulated_weather"
+    elif args.audited_weather:
+        condition = "audited"
+    elif synthetic_conditions:
+        condition = "synthetic"
+    config = dict(vars(args), lr_metric=lr_metric, selection_metric=selection,
                   split_counts=split_counts, thermal_normalization=normalization, shared_transformer=shared_transformer,
                   weather_aware=weather_aware,
-                  segmentation_supervision="indexed_masks" if args.enable_seg_head else None,
-                  condition_supervision="audited" if args.audited_weather else "synthetic" if synthetic_conditions else None)
+                  segmentation_supervision="fmb" if args.fmb_root else "indexed_masks" if args.enable_seg_head else None,
+                  condition_supervision=condition)
     config["split_definitions"] = {
         "flir": "sequence-aware split of the authoritative RGB-to-thermal video pairing map",
         "m3fd": "deterministic sorted filename split at 70/15/15",
         "kaist": "train-all-20 video partition with a deterministic 15% validation video holdout",
         "mixed": "the source-specific definitions above, concatenated per split",
     }
+    if flir_videos:
+        config["split_definitions"]["flir_videos"] = flir_videos
+    if args.fmb_root:
+        config["split_definitions"]["fmb"] = "Sorted training triplets 85/15, native semantic IDs 0..14"
     config["provenance"] = checkpoint_provenance(config, args.seed)
     if not args.distributed or torch.distributed.get_rank() == 0:
         with open(os.path.join(out_dir, "config.json"), "w") as f:

@@ -127,7 +127,8 @@ def command(exp, roots, output, config, nproc, remaining, resume=None, checkpoin
         args += [f"scripts/{script}.py", "--flir-root", str(roots["flir"])]
     if exp not in EXTERNAL:
         args.append("--full")
-    return args + ["--checkpoint", str(checkpoint or output / "E6/checkpoints/best.pt"),
+    return args + ["--num-workers", str(config["hardware"].get("num_workers", 2)),
+                   "--checkpoint", str(checkpoint or output / "E6/checkpoints/best.pt"),
                    "--output-dir", str(output / exp)]
 
 

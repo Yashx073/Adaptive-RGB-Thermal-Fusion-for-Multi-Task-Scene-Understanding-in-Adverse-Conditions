@@ -24,6 +24,8 @@ import numpy as np
 import torch
 from PIL import Image, ImageFilter, ImageOps
 
+from .registration import estimate_registration
+
 RGB_MEAN = (0.485, 0.456, 0.406)
 RGB_STD = (0.229, 0.224, 0.225)
 
@@ -81,7 +83,10 @@ class TransformPipeline:
     def __init__(self, input_size: int = 512, split: str = "train",
                  thermal_mean: float = 0.5, thermal_std: float = 0.2,
                  hflip_prob: float = 0.5, seed: Optional[int] = None,
-                 thermal_normalization: str = "by_bit_depth", include_gate_thermal: bool = False):
+                 thermal_normalization: str = "by_bit_depth", include_gate_thermal: bool = False,
+                 align_flir=False, geometric=False):
+        self.align_flir = align_flir
+        self.geometric = geometric and split == "train"
         self.thermal_normalization = thermal_normalization
         self.include_gate_thermal = include_gate_thermal
         self.input_size = int(input_size)
@@ -111,11 +116,19 @@ class TransformPipeline:
 
     def __call__(self, sample: Dict) -> Dict:
         rng = self._rng
+        worker = torch.utils.data.get_worker_info()
+        if worker is not None and not hasattr(self, "_worker_initialized"):
+            self._rng = rng = random.Random(self._rng.getrandbits(64) + worker.id)
+            self._worker_initialized = True
         rgb = sample.get("rgb")
         thermal = sample.get("thermal")
         boxes = [list(b) for b in sample.get("boxes_xyxy", [])]
 
-        # ---- geometric: letterbox (identical for both modalities) ----
+        registration = None
+        if self.align_flir and sample.get("dataset") == "flir" and rgb is not None and thermal is not None:
+            registration = estimate_registration(rgb, thermal, self.input_size)
+            sample["registration"] = registration
+        # Both streams end in RGB coordinates. Registration never reads annotations.
         if rgb is not None:
             rgb, scale, pad_x, pad_y = letterbox(rgb, self.input_size,
                                                  fill=(114, 114, 114))
@@ -123,7 +136,11 @@ class TransformPipeline:
         display_range = is_display_image and self.thermal_normalization == "by_bit_depth"
         if thermal is not None:
             fill = 128 if display_range else 114
+            if registration is not None and not is_display_image:
+                fill = round(65535 * self.thermal_mean)
             thermal, th_scale, th_x, th_y = letterbox(thermal, self.input_size, fill=fill)
+            if registration is not None:
+                thermal = registration.warp(thermal, fill)
             if rgb is None:
                 scale, pad_x, pad_y = th_scale, th_x, th_y
         mask = sample.get("mask")
@@ -131,6 +148,30 @@ class TransformPipeline:
             mask, *_ = letterbox(mask, self.input_size, fill=255, resample=Image.Resampling.NEAREST)
         if boxes:
             boxes = _scale_boxes(boxes, scale, pad_x, pad_y, self.input_size, self.input_size)
+
+        if self.geometric:
+            # Sample one zoom/crop or zoom/pad for the entire pair and mask.
+            side = self.input_size
+            new_side = round(side * rng.uniform(.85, 1.25))
+            offset = side - new_side
+            dx, dy = (rng.randint(min(0, offset), max(0, offset)) for _ in range(2))
+
+            def zoom(image, background, interpolation=Image.Resampling.BILINEAR):
+                canvas = Image.new(image.mode, (side, side), background)
+                canvas.paste(image.resize((new_side, new_side), interpolation), (dx, dy))
+                return canvas
+
+            if rgb is not None:
+                rgb = zoom(rgb, (114, 114, 114))
+            if thermal is not None:
+                thermal = zoom(thermal, fill)
+            if mask is not None:
+                mask = zoom(mask, 255, Image.Resampling.NEAREST)
+            scaled = _scale_boxes(boxes, new_side / side, dx, dy, side, side)
+            keep = [i for i, (x1, y1, x2, y2) in enumerate(scaled) if x2 > x1 and y2 > y1]
+            sample["labels"] = [sample["labels"][i] for i in keep]
+            boxes = [scaled[i] for i in keep]
+            sample["has_boxes"] = bool(boxes)
 
         # ---- random horizontal flip (train only, synchronized) ----
         do_flip = (self.split == "train") and (self._rng.random() < self.hflip_prob)
@@ -146,7 +187,7 @@ class TransformPipeline:
             sample["mask"] = torch.from_numpy(np.array(mask, dtype=np.int64))
 
         # ---- photometric: modality-specific (train only) ----
-        if self.split == "train" and sample.get("weather") is None:
+        if self.split == "train" and sample.get("weather") is None and not sample.get("simulated_weather"):
             rgb = _rgb_photometric(rng, rgb)
             thermal = _thermal_photometric(rng, thermal)
 

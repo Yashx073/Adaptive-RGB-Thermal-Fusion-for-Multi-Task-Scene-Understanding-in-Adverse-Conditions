@@ -1,0 +1,295 @@
+M.Tech CSE | Project progress review | 19 December 2026
+Context-Aware Adaptive RGB–Thermal Fusion for Multi-Task Scene Understanding
+under Adverse Weather and Low-Light Conditions
+
+ONE-MINUTE UPDATE FOR MY GUIDE
+
+I built a detector that learns how much weight to give each camera at
+different locations in a scene. When I simulated darkness in one RGB image,
+the thermal camera's weight rose from 38.0% to 62.1%. I trained the first
+full model, E6, for 200 epochs and evaluated the best checkpoint
+on 49,459 image pairs across four datasets. It reached 39.26% mean validation
+mAP@50 at epoch 15. On LLVIP, a low-light pedestrian dataset kept entirely
+outside training and model selection, it achieved 45.02% AP@50.
+
+The largest weakness is FLIR. Across 226 frames from one test video, the
+model correctly detected one car per frame and missed every pedestrian.
+The alignment audit identified a large gap between RGB and thermal pedestrian
+annotations. On the validation video, registration reduced false positives
+from 424 to 196 but mAP@50–95 fell by one point. We need to repeat this
+comparison across videos. I obtained 1,500 FMB pairs with semantic masks.
+Real weather and visibility still require human review.
+
+DECISIONS FOR THE MEETING
+
+1. Can we prioritize a controlled comparison of RGB, thermal, fixed fusion
+   and adaptive fusion as the next research milestone?
+2. Can we agree on a weather and visibility rubric, identify two reviewers
+   and decide whether we also need pixel masks for the detection frames?
+3. Can we allocate GPU time for matched experiments and agree whether the
+   application should prioritize pedestrian recall or fewer false alarms?
+
+
+1. WORK COMPLETED
+
+• Prepared the literature survey, experimental protocol, model implementation,
+  local Gradio demo, and initial manuscript and dissertation drafts.
+• Implemented comparison models and checked the YOLO11 and RT-DETR pipelines
+  on small batches. A 640-pixel joint check trained on an FMB mask, a
+  detection frame and simulated conditions. Full comparative scores and
+  results on reviewed scene labels remain pending.
+• Corrected the 15-class FLIR mapping, paired RGB and thermal frames by video,
+  preserved 16-bit thermal inputs and added dataset-specific class masks.
+  A dataset that labels only people now supplies classification supervision
+  only for people.
+• Built E6 with two ImageNet-initialized ResNet-18 encoders, multi-scale feature
+  pyramids, cross-attention and a shared transformer. The fusion gate uses
+  image quality cues such as exposure and detail. A dense detector predicts
+  object categories and bounding boxes from the combined features.
+• Completed the mixed training run, exported the best checkpoint and tested
+  it on all four datasets. Verified the downloaded weights and ran inference
+  on a laptop RTX 3050. The demo shows detections, fusion weights and Grad-CAM.
+• Recovered LLVIP evaluation with zero data-loader workers. Updated the local
+  launcher and packaged copies to pass that setting through to evaluation and
+  release worker memory. Local regression checks recorded 84 passes and one
+  skipped ONNX check because the dependency was unavailable.
+
+
+2. TRAINING AND MODEL SELECTION
+
+Run E6_long (V1)       Detection only, 26,138,872 parameters, 104.8 MB export
+Training hardware      NVIDIA RTX A4000 16 GB, PyTorch 2.5.1+cu124, CUDA 12.4
+Training budget        200 epochs completed in approximately 28 h 12 min
+Input and seed         640 × 640 pixels, seed 42, normalization by bit depth
+Optimization           AdamW, initial learning rate 0.0001, early stopping off
+Batching               2 pairs per batch, 8 accumulation steps, effective 16
+Checkpoint rule        Highest equal-weight mean validation mAP@50 across
+                       FLIR, M3FD and KAIST. Lower loss breaks ties.
+
+Dataset       Train   Validation       Test   Evaluation scope
+FLIR          3,185          338        226   Held-out video, 4 classes present
+M3FD          2,940          630        630   Held-out split, 5 mapped classes
+KAIST         2,147          353     45,140   Held-out visible pedestrians
+LLVIP             0            0      3,463   Zero-shot low-light pedestrians
+Total         8,272        1,321     49,459   Paired RGB and thermal frames
+
+The FLIR pairing map links 3,749 unique pairs from eight videos in the
+source video test collection. Our project split assigns six whole videos
+to training, one to validation and one to testing. This keeps adjacent
+frames together. The FLIR score applies to this project split.
+
+M3FD uses a sorted 70/15/15 filename split and maps person, car, motorcycle,
+bus and truck. It excludes Lamp. KAIST reserves validation videos from
+train-all-20. The full test used 45,140 unique pairs.
+The 2,252-frame test-all-20 subset belongs to the annotation worksheet.
+KAIST filtering excluded 11,991 occluded and 9,788 unmapped annotations.
+These are project detection scores. The official KAIST miss-rate protocol
+would require a separate evaluation.
+
+Training milestones from the GPU log and saved checkpoint
+
+Epoch     Training loss    Validation loss    Mean validation mAP@50
+   15            —                  —                         39.26%  best
+   69       0.7398             1.3873                         36.59%
+  107       0.7311             1.4184                         36.27%
+  108       0.7328             1.4335                         36.30%
+  112       0.7308             1.4208                         36.52%
+  123       0.7296             1.4450                         35.98%
+  170       0.7239             1.4823                         36.00%
+  200       0.7176             1.5044                         35.38%
+
+The checkpoint records the winning score. Dashes mark losses unavailable in
+the supplied epoch-15 record. Validation mAP@50 fell 3.88 percentage points
+from its peak as training loss continued to decline, consistent with
+overfitting. All four test runs used the exported epoch-15 model.
+
+Validation mAP@50 (%)       FLIR     M3FD    KAIST    Equal-weight mean
+Epoch 15, local rerun      49.86    20.38    47.51          39.25
+Epoch 200, GPU log         48.31    20.19    37.65          35.38
+
+The local rerun used the laptop GPU in full precision. The training loop used
+mixed precision on the A4000. The recorded 39.26% determines model selection.
+
+
+3. TEST RESULTS FOR THE EXPORTED MODEL
+
+All scores below are percentages. Each dataset has its own class coverage
+and scene distribution. Report the four rows separately.
+
+Dataset    mAP@50   mAP@75   mAP@50–95   Precision   Recall      F1     ECE
+FLIR         8.42     8.42        6.70       15.07    13.59   14.29   18.05
+M3FD        32.63    13.22       15.46       29.57    72.47   42.00   10.53
+KAIST       49.42     6.23       17.22       29.54    75.51   42.46    5.06
+LLVIP       45.02    12.49       18.42       27.82    59.78   37.97    7.84
+
+Dataset     Labeled objects    Correct (TP)   False alarms (FP)   Missed (FN)
+FLIR                  1,663             226               1,274         1,437
+M3FD                  4,293           3,111               7,411         1,182
+KAIST                34,532          26,075              62,207         8,457
+LLVIP                 8,302           4,963              12,879         3,339
+
+How to explain accuracy
+• Average precision (AP) summarizes precision and recall as confidence varies.
+  mAP averages AP over evaluated classes with ground-truth objects. For a
+  single pedestrian class, AP and mAP coincide.
+• IoU measures overlap between a predicted box and the labeled box. mAP@50
+  requires at least 50% IoU. mAP@75 is stricter. mAP@50–95 averages ten
+  overlap thresholds from 50% to 95% in five-point steps.
+• The evaluator kept scores of 0.05 or higher. At IoU 0.50, precision is the
+  share of detections that were correct and recall is the share of labeled
+  objects found. F1 is their harmonic mean. Lower expected calibration error
+  (ECE) means predicted confidence better matches observed correctness.
+
+What the results show
+• FLIR. A local rerun reproduced the test mAP and detection counts. E6 matched
+  226 of 678 car boxes and missed all 533 person, 226 truck and 226 sign boxes.
+  Car AP@50 was 33.66%. The other three classes scored 0%. The repeated car
+  occupied nearly the same position in every frame. One test video gives
+  limited evidence about performance in other scenes. The validation video
+  contains 338 person and 338 car boxes. Trucks and signs therefore enter
+  the test average without contributing to validation mAP on FLIR.
+• M3FD. Recall reached 72.47%, with 7,411 false alarms. Analyze errors by
+  class and object size before changing the detector.
+• KAIST. Recall reached 75.51%, but AP fell from 49.42% to 6.23% as the IoU
+  requirement rose from 0.50 to 0.75. Box placement needs investigation.
+• LLVIP. E6 found 4,963 of 8,302 pedestrians without training on LLVIP.
+  It produced 3.72 false alarms per image. This measures low-light transfer.
+  Claims about improvement over RGB alone or robustness in specific weather
+  conditions require controlled comparisons.
+
+
+4. VALIDATION EXPERIMENT WITHOUT RETRAINING
+
+I evaluated 19 confidence cutoffs on the 1,321 validation pairs. I calculated
+precision, recall and F1 separately for each source at IoU 0.50 and averaged
+each metric equally across the three sources. LLVIP and all test splits
+stayed outside this choice.
+
+Cutoff    Mean precision (%)    Mean recall (%)    Mean F1 (%)
+ 0.05                  34.68              63.10          43.39
+ 0.10                  47.21              58.74          51.74
+ 0.15                  54.74              55.37          54.53
+ 0.20                  59.57              51.91          54.91
+ 0.25                  64.39              49.43          55.33
+ 0.30                  68.42              46.91          55.05
+ 0.35                  71.84              44.20          54.05
+ 0.40                  75.56              40.61          52.24
+ 0.45                  80.27              37.65          50.70
+ 0.50                  84.87              34.94          48.94
+ 0.55                  89.22              31.38          45.78
+ 0.60                  92.82              25.61          39.21
+ 0.65                  94.48               8.77          15.10
+ 0.70                  58.65               2.95           5.51
+ 0.75                  58.38               0.99           1.90
+ 0.80                  33.33               0.29           0.57
+ 0.85                   0.00               0.00           0.00
+ 0.90                   0.00               0.00           0.00
+ 0.95                   0.00               0.00           0.00
+
+At 0.25, mean validation F1 improved by 11.94 percentage points over 0.05,
+while recall fell by 13.67 points. A cutoff of 0.15 retained more recall
+and came within 0.80 points of the best F1. These are candidate demo settings.
+The four test reports above use the original 0.05 cutoff.
+
+
+5. DEVELOPMENT AUDIT AND NEXT EXPERIMENTS
+
+The audit covered 96 training frames across six videos and all 338 validation
+frames from one other video. The validation set contains only cars and people.
+
+V1 validation at 640 px          Original     Registered
+Median pedestrian gap (px)         22.75           4.64
+Small objects missed (of 338)        282            123
+False positives                      424            196
+Precision (%)                      46.87          72.74
+Recall (%)                         55.33          77.37
+F1 (%)                             50.75          74.98
+mAP@50 (%)                         49.86          66.65
+mAP@50–95 (%)                      10.00           9.00
+Calibration error (%)              24.84          32.79
+
+The detector used the same weights and 0.05 confidence for both settings.
+Registration also lowered mAP@50 from 51.81% to 43.63% on the training
+sample. The camera gap measures nearest annotation centers, which can
+correspond to different people in crowded images.
+
+1. Run the paired alignment comparison across three video-grouped folds.
+   Keep the 226-frame test split fixed. See docs/gpu_v2.md for GPU commands.
+   The overlays, metrics and review slides are in outputs/v2-review/.
+
+2. Establish whether adaptive fusion helps. Run E1 RGB, E2 thermal, E3 feature
+   concatenation, E4 fixed fusion, E5 adaptive fusion without quality cues
+   and a fresh E6 with quality cues on the same paired FLIR frames. Use
+   --paired-baselines for E1 and E2. Match the seed,
+   initialization, input size, update budget and checkpoint rule. Repeat across
+   seeds and report variation. E5 versus E6 isolates the quality cues. Include
+   full YOLO11 and RT-DETR reference runs under a documented protocol.
+
+3. Train V2 after the audit. Test one change at a time, starting with balanced
+   sampling, synchronized augmentation and better small-object localization.
+   Use validation metrics for selection and early stopping in exploratory runs.
+   Keep V1 as a reference. Compare V1 and V2 under the same evaluation rules.
+
+4. Train the semantic decoder using FMB's own 15 labels on 1,037 train
+   and 183 validation pairs. Hold the 280 test pairs for the final report.
+   V1 has both extra heads disabled. Review weather and visibility on the
+   original frames using the three sheets under outputs/review/.
+   Report segmentation mIoU, weather macro-F1 and visibility error after
+   supervised training. Test darkness, fog and thermal degradation at fixed
+   severities. Report simulations separately from real weather observations.
+
+5. Measure deployment performance on the intended device. Record precision
+   mode, preprocessing, forward pass, decoding, end-to-end latency, FPS and
+   peak GPU memory. Verify ONNX output parity for the selected checkpoint.
+
+6. Archive the run configuration, training CSV, evaluation JSON files,
+   calibration plots and checkpoint metadata together. Refresh the results
+   section, dissertation, manuscript and presentation after the comparisons.
+
+
+DEMO AND EVIDENCE
+
+From the project root, in a Python environment with PyTorch and Gradio, run
+  RGBTHERMAL_CHECKPOINT=E6_long/project_model.pt python3 app.py
+
+Open http://127.0.0.1:7860 and run the preloaded FLIR pair. Select darkness
+for RGB, set severity to medium and run the same pair again. Compare the
+detections, heatmap and fusion weights.
+
+Local inference on the same FLIR frame       RGB weight    Thermal weight
+Original pair                                   62.0%             38.0%
+Simulated darkness on RGB only                  37.9%             62.1%
+
+The thermal weight rose by 24.1 percentage points. This example shows the
+gate responding to a change in image quality. Measuring whether that shift
+improves detection requires the matched baseline comparisons.
+
+I verified both examples through the inference function in app.py. The
+current system Python lacks Gradio, so the browser demo needs a compatible
+environment. The table above can be presented directly during the meeting.
+
+Local checkpoint    E6_long/project_model.pt
+Training commit     6692183e9231e0330223e3e781a0820704209657
+Class mapping       flir-active-15-v1
+GPU training log    outputs/E6_long/E6/train.csv
+GPU test reports    outputs/E6_long/E6/evaluation/
+                    flir, m3fd, kaist and llvip_retry subfolders
+Research records    topic1.txt, docs/experiments.md, docs/dataset_notes.md
+
+The test tables use the four GPU evaluation reports. The FLIR class breakdown
+and validation threshold sweep come from local checks with the exported model.
+
+
+ADDITIONAL SCORES FOR TECHNICAL DISCUSSION
+
+Detection AP (%) across stricter box overlaps, from the available detailed
+FLIR rerun and LLVIP test report. FLIR averages four classes. LLVIP scores
+pedestrians only.
+
+IoU           .50    .55    .60    .65    .70    .75    .80    .85    .90    .95
+FLIR         8.42   8.42   8.42   8.42   8.42   8.42   8.42   8.04   0.00   0.00
+LLVIP       45.02  39.02  32.92  26.69  19.33  12.49   6.63   1.75   0.28   0.01
+
+Mean test loss was 2.1778 on the local FLIR rerun and 1.6990 on LLVIP.
+The M3FD and KAIST summaries supplied for this review include AP at .50
+and .75 and the .50–.95 mean. Their full JSON files retain the other cutoffs.

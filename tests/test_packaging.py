@@ -7,8 +7,9 @@ COPIES = [ROOT / "guide_training" / "guide_gpu_training",
           ROOT / "guide_training" / "guide_gpu_training_2"]
 PACKAGED_FILES = (
     "README.md", "app.py", "pyproject.toml", "requirements.txt", "requirements-lock.txt",
-    "configs/class_mappings.yaml", "scripts/train.py", "scripts/validate_checkpoint.py",
-    "src/data/class_mapping.py", "src/data/dataloader.py", "src/engine/checkpoint.py",
+    "configs/class_mappings.yaml", "train_model.py", "docs/gpu_v2.md", "docs/results.md",
+    *(path.relative_to(ROOT).as_posix() for name in ("scripts", "src")
+      for path in sorted((ROOT / name).rglob("*.py"))),
     "data/labels/flir.csv", "data/labels/m3fd.csv", "data/labels/kaist.csv",
 )
 
@@ -24,6 +25,5 @@ def test_training_archive_contains_the_validated_source_files():
     archive_path = ROOT / "guide_training" / "guide_gpu_training.zip"
     with zipfile.ZipFile(archive_path) as archive:
         assert archive.testzip() is None
-        members = set(archive.namelist())
         for relative in PACKAGED_FILES:
-            assert relative in members, relative
+            assert archive.read(relative) == (ROOT / relative).read_bytes(), relative

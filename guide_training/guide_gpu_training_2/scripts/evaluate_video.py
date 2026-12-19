@@ -50,11 +50,12 @@ def main():
     tmean, tstd = stats["mean"], stats["std"]
 
     ds = FLIRDataset(args.flir_root, pairing_map_path=args.pairing_map,
-                     mode="paired", split="test", input_size=args.input_size)
+                     mode="paired", split="test", paired_splits_csv=None, input_size=args.input_size)
     if not len(ds) or args.max_frames <= 0:
         raise ValueError("No video frames selected")
     tf = TransformPipeline(args.input_size, "val",
                            thermal_mean=tmean, thermal_std=tstd, seed=42,
+                               align_flir=config.get("align_flir", False),
                                thermal_normalization=config.get("thermal_normalization", "legacy"))
 
     class _Wrap(torch.utils.data.Dataset):
@@ -73,9 +74,8 @@ def main():
 
 
     os.makedirs(args.output_dir, exist_ok=True)
-    strides = (8, 16, 32)
-    from src.data.supervision import WEATHER
-    vocab = {"synthetic": CONDITIONS, "audited": WEATHER}.get(config.get("condition_supervision"))
+    from src.data.supervision import WEATHER, SIMULATED
+    vocab = {"synthetic": CONDITIONS, "audited": WEATHER, "simulated_weather": SIMULATED}.get(config.get("condition_supervision"))
     timeline = []
     t0 = time.time(); n_frames = 0
     with torch.no_grad():

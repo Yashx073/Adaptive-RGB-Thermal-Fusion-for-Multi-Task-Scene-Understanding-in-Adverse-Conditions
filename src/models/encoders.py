@@ -15,13 +15,16 @@ import torch.nn.functional as F
 from torchvision.models import (
     resnet18,
     resnet34,
+    resnet50,
+    ResNet50_Weights,
     ResNet18_Weights,
     ResNet34_Weights,
 )
 
-_BACKBONES = {"resnet18": resnet18, "resnet34": resnet34}
+_BACKBONES = {"resnet18": resnet18, "resnet34": resnet34, "resnet50": resnet50}
 _WEIGHTS = {"resnet18": ResNet18_Weights.IMAGENET1K_V1,
-            "resnet34": ResNet34_Weights.IMAGENET1K_V1}
+            "resnet34": ResNet34_Weights.IMAGENET1K_V1,
+            "resnet50": ResNet50_Weights.IMAGENET1K_V2}
 
 # stage -> output stride: layer2=1/8 (P3), layer3=1/16 (P4), layer4=1/32 (P5)
 _STAGE_TO_FPN = {"layer2": "P3", "layer3": "P4", "layer4": "P5"}
@@ -56,9 +59,8 @@ class _ResNetBackbone(nn.Module):
         self.in_channels = in_channels
         # feature channels per FPN level
         self.out_channels = {
-            "P3": self.layer2[-1].conv2.out_channels,
-            "P4": self.layer3[-1].conv2.out_channels,
-            "P5": self.layer4[-1].conv2.out_channels,
+            f"P{i}": layer[-1].conv2.out_channels * layer[-1].expansion
+            for i, layer in enumerate((self.layer1, self.layer2, self.layer3, self.layer4), 2)
         }
 
     def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
@@ -66,18 +68,21 @@ class _ResNetBackbone(nn.Module):
         x = self.bn1(x)
         x = self.relu(x)
         x = self.maxpool(x)
-        l1 = self.layer1(x)   # 1/4 (unused by FPN, kept for possible seg head)
+        l1 = self.layer1(x)   # 1/4  P2
         l2 = self.layer2(l1)  # 1/8  P3
         l3 = self.layer3(l2)  # 1/16 P4
         l4 = self.layer4(l3)  # 1/32 P5
-        return {"P3": l2, "P4": l3, "P5": l4}
+        return {"P2": l1, "P3": l2, "P4": l3, "P5": l4}
 
 
 class _FPN(nn.Module):
     """Top-down FPN producing P3, P4, P5 at a common channel width."""
 
-    def __init__(self, in_channels: Dict[str, int], out_channels: int = 128):
+    def __init__(self, in_channels: Dict[str, int], out_channels: int = 128, p2=False):
         super().__init__()
+        if p2:
+            self.lateral_p2 = nn.Conv2d(in_channels["P2"], out_channels, kernel_size=1)
+            self.smooth_p2 = nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1)
         self.lateral_p5 = nn.Conv2d(in_channels["P5"], out_channels, kernel_size=1)
         self.lateral_p4 = nn.Conv2d(in_channels["P4"], out_channels, kernel_size=1)
         self.lateral_p3 = nn.Conv2d(in_channels["P3"], out_channels, kernel_size=1)
@@ -91,20 +96,24 @@ class _FPN(nn.Module):
                                                           mode="nearest")
         p3 = self.lateral_p3(feats["P3"]) + F.interpolate(p4, size=feats["P3"].shape[-2:],
                                                           mode="nearest")
-        return {
+        levels = {
             "P3": self.smooth_p3(p3),
             "P4": self.smooth_p4(p4),
             "P5": self.smooth_p5(p5),
         }
+        if hasattr(self, "lateral_p2"):
+            lateral = self.lateral_p2(feats["P2"])
+            levels["P2"] = self.smooth_p2(lateral + F.interpolate(p3, size=lateral.shape[-2:], mode="nearest"))
+        return levels
 
 
 class RGBEncoder(nn.Module):
     def __init__(self, backbone: str = "resnet18", pretrained: bool = True,
-                 fpn_channels: int = 128):
+                 fpn_channels: int = 128, p2=False):
         super().__init__()
         self.backbone = _ResNetBackbone(backbone, pretrained, in_channels=3)
-        self.fpn = _FPN(self.backbone.out_channels, fpn_channels)
-        self.out_channels = {k: fpn_channels for k in ("P3", "P4", "P5")}
+        self.fpn = _FPN(self.backbone.out_channels, fpn_channels, p2)
+        self.out_channels = {k: fpn_channels for k in self.backbone.out_channels if p2 or k != "P2"}
 
     def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:
         return self.fpn(self.backbone(x))
@@ -112,11 +121,11 @@ class RGBEncoder(nn.Module):
 
 class ThermalEncoder(nn.Module):
     def __init__(self, backbone: str = "resnet18", pretrained: bool = True,
-                 fpn_channels: int = 128, in_channels: int = 1):
+                 fpn_channels: int = 128, in_channels: int = 1, p2=False):
         super().__init__()
         self.backbone = _ResNetBackbone(backbone, pretrained, in_channels=in_channels)
-        self.fpn = _FPN(self.backbone.out_channels, fpn_channels)
-        self.out_channels = {k: fpn_channels for k in ("P3", "P4", "P5")}
+        self.fpn = _FPN(self.backbone.out_channels, fpn_channels, p2)
+        self.out_channels = {k: fpn_channels for k in self.backbone.out_channels if p2 or k != "P2"}
         self.in_channels = in_channels
 
     def forward(self, x: torch.Tensor) -> Dict[str, torch.Tensor]:

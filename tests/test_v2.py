@@ -61,6 +61,30 @@ def test_zoom_and_flip_keep_mask_and_box_in_sync():
     assert transformed["labels"].tolist() == [2]
 
 
+@pytest.mark.parametrize("width", [64, 96], ids=["zoom", "letterbox-and-zoom"])
+def test_thermal_zoom_preserves_16_bit_values_on_pillow_10(monkeypatch, width):
+    # Reproduce the workstation's Pillow 10.4 restriction on newer builds too.
+    resize = Image.Image.resize
+
+    def legacy_resize(image, size, resample=None, *args, **kwargs):
+        if image.mode.startswith("I;16") and image.size != size and resample == Image.Resampling.BILINEAR:
+            raise ValueError("image has wrong mode")
+        return resize(image, size, resample, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", legacy_resize)
+    pixels = np.full((48, width), 32769, dtype=np.uint16)
+    pixels[:, :width // 3] = 0
+    pixels[:, 2 * width // 3:] = 65535
+    transform = TransformPipeline(64, "train", thermal_mean=0., thermal_std=1.,
+                                  geometric=True, hflip_prob=1., seed=4)
+    item = transform(dict(thermal=Image.fromarray(pixels), labels=[], weather="clear"))
+    thermal = item["thermal"]
+    assert thermal.shape == (1, 64, 64)
+    counts = (thermal[0, 32] * 65535).round().int()
+    assert counts[[10, 32, 54]].tolist() == [65535, 32769, 0]
+    assert ((counts > 32769) & (counts < 65535)).any()
+
+
 def test_rare_frames_upweighted_with_equal_total_source_weight():
     samples = [Sample(str(i), "", "", labels=[0], dataset="flir") for i in range(30)]
     samples.append(Sample("rare", "", "", labels=[10], dataset="flir"))

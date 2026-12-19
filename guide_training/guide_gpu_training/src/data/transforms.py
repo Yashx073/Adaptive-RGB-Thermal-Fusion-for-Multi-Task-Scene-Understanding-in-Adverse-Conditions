@@ -30,14 +30,26 @@ RGB_MEAN = (0.485, 0.456, 0.406)
 RGB_STD = (0.229, 0.224, 0.225)
 
 
+def _resize(image: Image.Image, size: Tuple[int, int], resample: Image.Resampling):
+    if image.size == size:
+        return image
+    if image.mode.startswith("I;16") and resample == Image.Resampling.BILINEAR:
+        # Pillow 10 cannot interpolate I;16 directly. Mode I holds every
+        # sensor count in a signed 32-bit pixel until interpolation finishes.
+        wide = Image.fromarray(np.asarray(image, dtype=np.int32))
+        resized = wide.resize(size, resample)
+        return Image.fromarray(np.asarray(resized, dtype=np.uint16))
+    return image.resize(size, resample)
+
+
 def letterbox(image: Image.Image, size: int,
               fill: Tuple[int, int, int] = (114, 114, 114), resample=Image.Resampling.BILINEAR):
     """Resize preserving aspect ratio with padding. Returns (img, scale, pad_x, pad_y)."""
     w, h = image.size
     scale = min(size / w, size / h)
     new_w, new_h = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-    resized = image.resize((new_w, new_h), resample)
-    canvas = Image.new(image.mode, (size, size), fill)
+    resized = _resize(image, (new_w, new_h), resample)
+    canvas = Image.new(resized.mode, (size, size), fill)
     pad_x = (size - new_w) // 2
     pad_y = (size - new_h) // 2
     canvas.paste(resized, (pad_x, pad_y))
@@ -157,8 +169,9 @@ class TransformPipeline:
             dx, dy = (rng.randint(min(0, offset), max(0, offset)) for _ in range(2))
 
             def zoom(image, background, interpolation=Image.Resampling.BILINEAR):
-                canvas = Image.new(image.mode, (side, side), background)
-                canvas.paste(image.resize((new_side, new_side), interpolation), (dx, dy))
+                resized = _resize(image, (new_side, new_side), interpolation)
+                canvas = Image.new(resized.mode, (side, side), background)
+                canvas.paste(resized, (dx, dy))
                 return canvas
 
             if rgb is not None:

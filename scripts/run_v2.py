@@ -145,9 +145,9 @@ def main():
             parser.error("Pass an existing result directory")
         archive(args.output_dir)
         return
-    options = {"folds": ("control", "alignment"), "ablate": tuple(CHANGES),
+    options = {"folds": tuple(CHANGES), "ablate": tuple(CHANGES),
                "matched": EXPERIMENTS, "references": METHODS}[args.stage]
-    variants = args.variants or options
+    variants = list(args.variants or (("control", "alignment") if args.stage == "folds" else options))
     if set(variants) - set(options) or len(variants) != len(set(variants)):
         parser.error(f"Choose distinct variants from {options}")
     if len(set(args.seeds)) != len(args.seeds):

@@ -1,6 +1,6 @@
 # Project handoff for adaptive RGB–thermal fusion
 
-**19 December 2026 · M.Tech CSE · Branch `main` · Latest verified code `8c546da1`**
+**20 December 2026 · M.Tech CSE · Branch `main` · Latest verified training code `8c546da1`**
 
 *Context-Aware Adaptive RGB–Thermal Fusion for Multi-Task Scene Understanding under Adverse Weather and Low-Light Conditions*
 
@@ -10,18 +10,18 @@ The project studies whether using image quality to weight RGB and thermal featur
 |---|---|---|
 | V1 detector | `E6_long` completed 200 epochs. Epoch 15 won at 39.26% mean validation mAP@50. Four test reports cover 49,459 pairs. | Keep the epoch-15 export as the reference. FLIR test mAP@50 was 8.42%. |
 | V2 joint model | The user's RTX A4000 completed a 640 × 640 one-batch smoke test and reloaded the export with both optional heads enabled. | Full V2 training, held-out accuracy and target-device timing are pending. |
-| FLIR alignment study | The last terminal response was `duplicate session: v2-folds`. | **Check the existing job first.** Its progress and completion are unconfirmed. |
+| FLIR alignment study | On 20 December the GPU log reached `Reports: outputs/study/folds/reports.zip`. The runner prints this after completing its configured trials and writing the archive. | Collect the plan, summary and six detailed validation reports to assess alignment. All six summary rows were received on 20 December. See the completed fold results below. |
 | Supervision | FMB provides 1,500 pairs with semantic masks. The smoke test used simulated conditions. | Obtain reviewed weather and visibility targets for the original pairs. |
 
 [GPU status checks](#check-the-existing-session) · [V2 changes](#v2-implementation-and-verification) · [V1 checkpoint](#which-checkpoint-to-use) · [Test scores](#gpu-test-results) · [Alignment audit](#flir-alignment-and-localization) · [Next experiments](#remaining-work-in-order) · [Guide briefing](#one-minute-guide-update)
 
 ## Start here on the GPU
 
-The user runs long jobs manually in the `student-rgbt` container. Give them commands for `/workspace` and interpret the output they return. The laptop and GPU have separate `outputs/` directories. The last confirmed remote artifact is `outputs/v2-smoke-fixed/project_model.pt`.
+The user runs long jobs manually in the `student-rgbt` container. Give them commands for `/workspace` and interpret the output they return. The laptop and GPU have separate `outputs/` directories. The latest remote log reports the completed archive `outputs/study/folds/reports.zip`. The archive and its metrics have yet to be supplied locally.
 
 ### Check the existing session
 
-The duplicate-session message means tmux rejected a second launch because the name was occupied. Confirm that the Python job is advancing before deciding whether to resume.
+The latest log reached the runner's final archive step. Exit `tail -f` with `Ctrl+C`, then read `outputs/study/folds/plan.json` and `outputs/study/folds/summary.json`. Verify all three folds have both control and alignment results using the read-only table command below. The last displayed ECE was `0.05987120439804299` (5.99%). Its trial identity needs confirmation from the full report, and the value alone cannot establish an accuracy improvement. The earlier duplicate-session message has been superseded by this completion output.
 
 ```bash
 cd /workspace
@@ -85,6 +85,33 @@ for fold in range(3):
               f"{100*m['recall']:8.2f} {m['fp']/n:9.2f}")
 PY
 ```
+
+
+## Completed fold results received on 20 December
+
+The user supplied the GPU plan and all six summary rows. The plan matches source fingerprint `352be1424d0d3053a014a9fa825cb5510397b7680620dcf589510038e71eee63`, seed 42, a 40-epoch ceiling, 640-pixel input, batch 2, validation split and smoke disabled. The remote archive is 232 KB. Actual stopping epochs and per-class errors still require the detailed reports.
+
+All scores below are percentages.
+
+| Fold | Variant | Images | mAP@50 | mAP@75 | mAP@50–95 | Precision | Recall | F1 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | control | 1371 | 3.88 | 0.33 | 1.02 | 24.24 | 12.22 | 16.25 |
+| 0 | alignment | 1371 | 4.65 | 0.70 | 1.60 | 26.07 | 13.70 | 17.96 |
+| 1 | control | 976 | 2.54 | 1.06 | 1.22 | 14.54 | 4.00 | 6.28 |
+| 1 | alignment | 976 | 2.01 | 1.32 | 1.26 | 5.40 | 1.52 | 2.37 |
+| 2 | control | 1176 | 5.24 | 0.43 | 1.42 | 9.53 | 12.88 | 10.96 |
+| 2 | alignment | 1176 | 5.64 | 0.66 | 1.63 | 12.44 | 13.59 | 12.99 |
+
+| Equal-weight fold mean | mAP@50 | mAP@75 | mAP@50–95 | Precision | Recall | F1 |
+|---|---:|---:|---:|---:|---:|---:|
+| control | 3.89 | 0.61 | 1.22 | 16.11 | 9.70 | 11.16 |
+| alignment | 4.10 | 0.90 | 1.50 | 14.64 | 9.60 | 11.11 |
+
+Alignment improves AP@50 on folds 0 and 2 and reduces it on fold 1. It improves AP@75 and AP@50–95 on all three folds. The mean AP@50 gain is only 0.21 percentage points. Fold 1 precision falls from 14.54% to 5.40% and recall from 4.00% to 1.52%. Overall generalization remains poor with either preprocessing choice.
+
+These fold means are descriptive averages across different class distributions. Fold 1 has no pedestrian labels. One seed gives no estimate of seed variability, so the reported zero population standard deviations cannot establish stability. The fold scores use fresh FLIR-only training and different validation videos from V1's mixed-source run.
+
+Keep alignment experimental until the fold 1 regression is understood. Next collect the archive, inspect per-class AP, TP/FP/FN, training CSVs, selected epochs and overlays across all folds. Check class coverage and geometry before choosing the final candidate. A broader data or evaluation issue remains possible and needs inspection. Freeze the test split throughout this diagnosis.
 
 ## V2 implementation and verification
 
@@ -350,7 +377,7 @@ Preprocessing accounted for about two thirds of local latency. Repeat this measu
 
 ## Remaining work in order
 
-1. **Confirm the GPU state.** Use the [session checks](#check-the-existing-session). Obtain `plan.json`, the six validation reports and the final fold summary. Compare the changes within each fold. Document the alignment decision and any trade-off in localization or false alarms.
+1. **Review the completed fold study.** The GPU log reports the final archive. Obtain `plan.json`, the six validation reports and the final fold summary. Compare the changes within each fold. Document the alignment decision and any trade-off in localization or false alarms.
 2. **Isolate each V2 change.** Run `ablate` on the mixed sources with seed 42 and up to 40 epochs. Compare the control with alignment, source balancing, source plus class balancing, geometry, GIoU, DIoU, P2, ResNet-34 and ResNet-50 individually. Check per-source AP, AP@75, errors by size, false positives per image, calibration and compute cost.
 3. **Test the research hypothesis.** Run `matched` on the same paired FLIR frames for E1 RGB, E2 thermal, E3 feature concatenation, E4 fixed fusion, E5 adaptive feature gates and a fresh E6 with quality cues. The runner uses `--paired-baselines`, disables registration, matches initialization of shared components, and fixes 640 pixels, batch 2, accumulation 8, 40 epochs and validation AP@50 selection. Use seeds 42, 43 and 44. Report the mean and population standard deviation, with paired E5/E6 differences for each seed.
 4. **Run external references.** The YOLO11n RGB, thermal, early-, mid- and late-fusion paths and RGB RT-DETR-L have small-batch checks. Run `references` for all seeds. Document their own losses, random initialization and validation-loss selection. Keep any supervised M3FD adaptation comparison separate from zero-shot transfer. [Comparison commands](docs/gpu_v2.md#4-compare-changes-and-baselines)
@@ -369,3 +396,58 @@ The literature survey, research protocol and initial drafts are available in [do
 - Can we prioritize matched RGB, thermal, fixed and adaptive fusion comparisons and allocate GPU time for three seeds?
 - Should the application prioritize pedestrian recall or fewer false alarms when choosing the operating point?
 - Can we agree on a weather and visibility rubric, assign two reviewers and decide whether to collect pixel masks for the original detection frames?
+
+## Downloaded fold archive inspected
+
+The local archive at `/home/yashx073/Downloads/E6_long/folds_reports.zip` is 236,932 bytes and passed ZIP integrity verification. All six configurations, training CSVs and detailed validation reports are present. Reports were read directly from the archive. The transfer completed using Base64 piped through Wormhole text mode.
+
+| Fold | Variant | Last epoch | Best logged AP50 epoch | TP | FP | FN |
+|---|---|---:|---:|---:|---:|---:|
+| 0 | control | 24 | 12 | 6,290 | 19,660 | 45,187 |
+| 0 | alignment | 25 | 13 | 7,052 | 19,995 | 44,425 |
+| 1 | control | 21 | 9 | 353 | 2,074 | 8,462 |
+| 1 | alignment | 24 | 12 | 134 | 2,346 | 8,681 |
+| 2 | control | 18 | 6 | 2,941 | 27,911 | 19,890 |
+| 2 | alignment | 24 | 12 | 3,103 | 21,833 | 19,728 |
+
+Each run ended 12 epochs after its best logged AP50 epoch, consistent with configured early stopping. All use ImageNet initialization and complete validation with confidence 0.05. Small differences between logged AP and separate evaluation appear in several runs and should be retained as separate measurements.
+
+The class breakdown identifies the limited scope of the alignment gain.
+
+- Fold 0 car AP50 improves from 29.14% to 36.24%, while pedestrian AP50 falls from 0.85% to 0.44%. False positives rise by 335.
+- Fold 1 car AP50 falls from 1.67% to 1.09% and sign AP50 from 5.94% to 4.95%. Truck AP50 is zero with either configuration. False positives rise by 272.
+- Fold 2 pedestrian AP50 improves from 11.60% to 12.30% and sign AP50 from 1.38% to 3.42%, while car AP50 falls from 23.55% to 22.96%. False positives fall by 6,078.
+- Multiple evaluated classes have zero AP. Classes with null AP have no validation positives and must retain that distinction.
+- The last displayed ECE of 0.0598712 belongs to fold 2 alignment.
+
+Early stopping is functioning. Extending the same training recipe is unsupported by these curves. The next diagnostic should inspect paired RGB/thermal ground-truth and prediction overlays, annotation coordinate handling, class coverage and assignment for the failing videos. Select geometry and sampling changes using development data. These reports establish limited generalization and inconsistent alignment benefits, but cannot identify a single causal implementation defect without inspecting images and the data pipeline.
+
+
+## Sampled fold audit received on 20 December
+
+The six JSON files in `/home/yashx073/Downloads/E6_long/fold-audit-metrics.zip` passed ZIP integrity checks. This audit samples eight frames per video. The table uses original preprocessing for control checkpoints and registered preprocessing for alignment checkpoints. Scores are percentages and describe the sampled frames.
+
+| Fold | Variant | Train / validation frames | Train mAP50 | Validation mAP50 | Small validation objects missed / total |
+|---|---|---:|---:|---:|---:|
+| fold-0 | alignment | 40 / 16 | 51.08 | 6.46 | 336 / 362 |
+| fold-0 | control | 40 / 16 | 51.50 | 4.73 | 342 / 362 |
+| fold-1 | alignment | 40 / 16 | 46.96 | 0.00 | 122 / 122 |
+| fold-1 | control | 40 / 16 | 46.17 | 0.20 | 118 / 122 |
+| fold-2 | alignment | 32 / 24 | 45.74 | 5.79 | 340 / 374 |
+| fold-2 | control | 32 / 24 | 33.20 | 5.18 | 341 / 374 |
+
+The sampled training scores greatly exceed held-out-video scores. Class distributions also differ. Fold 0 validation contains motor and dog examples absent from its training split. Fold 1 validation includes trucks absent from its training split. Fold 2 validation includes other_vehicle examples absent from its training split. These gaps limit interpretation of aggregate mAP and require explicit class-coverage reporting. Preserve the video-disjoint test protocol.
+
+Small-object misses dominate folds 0 and 2. Registration reduces pedestrian center discrepancies, but detection remains poor on held-out videos. More training on the same recipe has no demonstrated benefit. Inspect representative validation overlays before attributing failures to coordinate bugs or selecting geometry changes. Then compare synchronized augmentation and P2 individually against the same control, with common-class metrics alongside the complete class results.
+
+The metrics-only archive contains no images. The GPU archive `outputs/fold-audit.zip` retains the overlays needed for visual verification. Full-fold metrics remain the primary validation results. The sampled audit supports diagnosis.
+
+## Corrections after the sampled audit
+
+The current working changes record full-split detection class counts by source in training configurations and checkpoint provenance. Evaluation adds separate trained-class and unseen-class metrics while retaining the original all-class metrics. Legacy paired FLIR-only checkpoints reconstruct coverage from the current training split and record that origin. Coverage for other legacy checkpoints remains unavailable unless it was saved.
+
+The fold runner now accepts isolated geometry, P2, sampling, loss and backbone variants while retaining the default control/alignment study. Default variant lists now round-trip through JSON consistently when resuming. Use a fresh study directory for the changed source fingerprint. Both packaged copies and the GPU archive have been synchronized.
+
+These changes correct missing coverage reporting and enable matched experiments on the failing folds. Additional independent labeled videos are still necessary for classes confined to one video. Accuracy gains from augmentation and P2 remain pending GPU measurement. The follow-up command and interpretation are in the final section of `docs/gpu_v2.md`.
+
+Verification for these corrections completed in `/tmp/rgbt-coverage-sdhzkqqe` with a scratch copy of `data/`. The suite passed 100 tests and skipped the ONNX check because this Python environment lacks `onnx`. A CPU one-batch run through `scripts/train.py` with synchronized geometry and P2 completed, and `scripts/evaluate.py` reloaded its checkpoint and emitted both primary and coverage metrics. Configuration, checkpoint provenance and evaluation class counts matched. These smoke scores are functional checks only. The current source fingerprint is `0e5cf695015798f51d2209543cbba55c1a7cb7585ccef8489d62ba565fbb2b43`.

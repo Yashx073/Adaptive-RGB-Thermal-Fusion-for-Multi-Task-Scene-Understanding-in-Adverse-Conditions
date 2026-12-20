@@ -177,3 +177,59 @@ def test_study_holdout_only_scores_completed_validation_winners(tmp_path, monkey
         assert script == "compare_detectors" and "--test-only" in args
     for split, path in [("val", "summary.json"), ("test", "test/summary.json")]:
         assert json.loads((tmp_path / stage / path).read_text())["runs"][0]["split"] == split
+
+
+def test_class_coverage_and_unseen_metrics():
+    from src.data.class_mapping import class_coverage
+    from src.metrics.detection_metrics import coverage_metrics
+
+    counts = class_coverage([
+        Sample("a", "", "", labels=[0, 0, 2], dataset="flir"),
+        Sample("b", "", "", labels=[0], dataset="fmb", has_boxes=False),
+    ])
+    assert counts["flir"]["0"] == 2 and counts["flir"]["6"] == 0
+    assert sum(counts["fmb"].values()) == 0
+    truth = [dict(boxes=torch.tensor([[0., 0., 10., 10.], [20., 20., 30., 30.]]),
+                  labels=torch.tensor([0, 6]))]
+    pred = [dict(boxes=truth[0]["boxes"][:1], labels=torch.tensor([0]),
+                 scores=torch.tensor([.9]))]
+    result = coverage_metrics(pred, truth, counts["flir"], [0, 2, 6])
+    assert result["trained_classes"]["map@0.5"] == 1.
+    assert result["trained_classes"]["fn"] == 0
+    assert result["unseen_classes"]["map@0.5"] == 0.
+    assert result["unseen_classes"]["fn"] == 1
+    empty = coverage_metrics(pred, truth, counts["flir"], [0])
+    assert empty["unseen_classes"]["map@0.5"] is None
+
+
+def test_fold_runner_accepts_isolated_geometry_and_p2(tmp_path, monkeypatch):
+    commands = []
+
+    def fake_run(script, *args):
+        commands.append((script, args))
+        out = args[args.index("--output-dir") + 1]
+        if script == "train":
+            checkpoint = out / "E6/checkpoints/best.pt"
+            checkpoint.parent.mkdir(parents=True)
+            checkpoint.touch()
+        else:
+            out.mkdir(parents=True, exist_ok=True)
+            result = dict.fromkeys(run_v2.METRICS, .5)
+            result["num_images"] = 10
+            (out / "flir_val_metrics.json").write_text(json.dumps(result))
+
+    monkeypatch.setattr(run_v2, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", [
+        "run_v2", "folds", "--seeds", "42", "--variants", "control", "geometry", "p2",
+        "--output-dir", str(tmp_path)])
+    run_v2.main()
+    training = [args for script, args in commands if script == "train"]
+    assert len(training) == 9
+    assert sum("--geometric" in args for args in training) == 3
+    assert sum("--p2" in args for args in training) == 3
+    assert all(not ("--p2" in args and "--geometric" in args) for args in training)
+    assert all("test" not in args for _, args in commands)
+    assert {args[args.index("--flir-fold") + 1] for args in training} == {0, 1, 2}
+    completed = len(commands)
+    run_v2.main()
+    assert len(commands) == completed

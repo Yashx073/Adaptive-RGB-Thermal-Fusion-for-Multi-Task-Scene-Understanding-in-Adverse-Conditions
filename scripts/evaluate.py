@@ -19,6 +19,9 @@ import torch
 
 from scripts.train import _Wrap
 from src.engine.checkpoint import inference_model, result_provenance
+from src.data.class_mapping import class_coverage
+from src.metrics.detection_metrics import coverage_metrics
+from collections import Counter
 from src.losses.multitask_loss import MultiTaskLoss
 from src.metrics.detection_metrics import (copy_detection_target, detection_matches,
                                            evaluate_detections, precision_recall_f1)
@@ -104,6 +107,19 @@ def main():
     if not len(ds):
         raise ValueError(f"Empty {args.dataset} {args.split} split under {roots[args.dataset]}")
     classes = list(getattr(ds, "annotated_classes", range(15)))
+    sources = (config.get("class_coverage") or {}).get("train", {})
+    training_counts = None
+    if sources:
+        training_counts = Counter()
+        for counts in sources.values():
+            training_counts.update(counts)
+    coverage_origin = "checkpoint"
+    if (training_counts is None and args.dataset == "flir" and config.get("dataset") == "flir"
+            and (config.get("exp") in ("E3", "E4", "E5", "E6") or config.get("paired_baselines"))):
+        training = _dataset_adapter("flir", roots["flir"], "train", args.input_size,
+                                    flir_fold=config.get("flir_fold"))
+        training_counts = class_coverage(training.samples)["flir"]
+        coverage_origin = "reconstructed_from_current_training_split"
 
     masks = config.get("segmentation_supervision") == "indexed_masks"
     audited_weather = config.get("condition_supervision") == "audited"
@@ -178,6 +194,11 @@ def main():
     if args.dataset != "fmb":
         result.update(metrics, **prf, mean_loss=total_loss / n, confidence=args.confidence,
                       ap_score_floor=.05, nms_iou=args.nms_iou)
+        result["training_class_counts"] = training_counts
+        result["coverage_origin"] = coverage_origin if training_counts is not None else "unavailable"
+        if training_counts is not None:
+            result["coverage_metrics"] = coverage_metrics(
+                det_preds, det_gts, training_counts, classes, args.confidence)
     if args.sweep_confidence:
         result["validation_operating_points"] = [
             dict(threshold=t / 20, **precision_recall_f1(det_preds, det_gts, 15,

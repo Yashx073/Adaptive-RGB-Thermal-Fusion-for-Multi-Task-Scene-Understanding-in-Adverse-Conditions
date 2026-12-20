@@ -61,6 +61,7 @@ def checkpoint_provenance(config: dict, seed: int) -> dict:
         "epochs": config.get("epochs"),
         "max_batches": config.get("max_batches"),
         "dataset": config.get("dataset"),
+        "class_coverage": config.get("class_coverage"),
         "split_counts": config.get("split_counts"),
         "thermal_normalization": config.get("thermal_normalization"),
         "device": config.get("device"),

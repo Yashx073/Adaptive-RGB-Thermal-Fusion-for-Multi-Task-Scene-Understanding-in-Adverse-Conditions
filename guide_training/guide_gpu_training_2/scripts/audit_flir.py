@@ -11,6 +11,8 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.data.class_mapping import canonical_classes
+from src.data.class_mapping import class_coverage
+from src.metrics.detection_metrics import coverage_metrics
 from src.data.flir_dataset import FLIRDataset
 from src.data.registration import Registration
 from src.data.transforms import TransformPipeline, RGB_MEAN, RGB_STD, _scale_boxes
@@ -124,6 +126,9 @@ def main():
             examples.add(frames[chosen[len(chosen)//2]])
         summary = {"available": len(ds), "evaluated": len(indexes), "videos": list(videos),
                    "all_class_counts": Counter(names[c] for s in ds.samples for c in s.labels)}
+        if split == "train":
+            training_counts = class_coverage(ds.samples)["flir"]
+            report["training_class_counts"] = training_counts
         for align in (False, True):
             tf = TransformPipeline(side, "val", ds.thermal_mean, ds.thermal_std, align_flir=align,
                                    thermal_normalization=config.get("thermal_normalization", "legacy"))
@@ -143,6 +148,8 @@ def main():
                             names, args.threshold)
             metrics = evaluate_detections(preds, truth, 15)
             summary[mode] = {
+                "coverage_metrics": coverage_metrics(preds, truth, training_counts,
+                                                     list(names), args.threshold),
                 "nearest_pedestrian_median_px": float(np.median(distances)) if distances else None,
                 "pedestrian_centers_compared": len(distances), "map50": metrics["map@0.5"],
                 "by_size": errors_by_size(preds, truth, args.threshold),

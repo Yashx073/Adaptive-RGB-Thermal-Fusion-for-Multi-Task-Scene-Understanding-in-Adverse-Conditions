@@ -101,6 +101,20 @@ def evaluate_detections(det_by_img, gt_by_img, num_classes, iou_thresholds=None,
     return results
 
 
+def coverage_metrics(det_by_img, gt_by_img, training_counts, class_ids, confidence=0.05):
+    """Report trained and unseen classes without changing the primary metrics."""
+    result = {}
+    for name, trained in (("trained_classes", True), ("unseen_classes", False)):
+        classes = [c for c in class_ids if bool(training_counts.get(str(c), 0)) == trained]
+        scores = evaluate_detections(det_by_img, gt_by_img, 15, np.linspace(.5, .95, 10),
+                                     class_ids=classes)
+        scores.update(precision_recall_f1(det_by_img, gt_by_img, 15, class_ids=classes,
+                                         score_threshold=confidence))
+        scores["class_ids"] = classes
+        result[name] = scores
+    return result
+
+
 def precision_recall_f1(det_by_img, gt_by_img, num_classes, iou_thr=0.5,
                         score_threshold=0.05, class_ids=None):
     records, counts = detection_matches(det_by_img, gt_by_img,

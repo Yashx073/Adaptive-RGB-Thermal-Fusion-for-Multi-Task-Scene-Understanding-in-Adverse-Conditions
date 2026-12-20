@@ -1,4 +1,4 @@
-Canonical package source commit: a7cf35d87faec526df9b82852193aea95937bafa
-Includes the Pillow 10 compatible 16-bit thermal resize fix on top of this commit.
-Source SHA-256: 352be1424d0d3053a014a9fa825cb5510397b7680620dcf589510038e71eee63
+Canonical package source commit: 8ae2ea920f6beafd0c6724444e3333aab1991563
+Includes uncommitted class-coverage reporting and isolated fold comparisons.
+Source SHA-256: 0e5cf695015798f51d2209543cbba55c1a7cb7585ccef8489d62ba565fbb2b43
 Taxonomy version: flir-active-15-v1

@@ -97,3 +97,21 @@ The simulation head recognizes unaltered inputs and synthetic darkness, fog, rai
 2. Have reviewers inspect the RGB and thermal pair at the paths in each row. Record one of `clear`, `fog`, `rain`, `snow`, `smoke` or `dust` in `weather`. Agree on a visibility scale with your guide before labeling. Enter a value in [0,1] where 0 means obscured and 1 means fully visible. Leave both cells empty if uncertain. A second reviewer should resolve disagreements, and the review record should identify the rubric and reviewers. Include confirmed examples in both training and validation, and review the final test independently.
 3. Supply those three CSVs for integration. Replace `--simulate-weather` with `--annotations outputs/review --audited-weather` and choose a fresh run directory. For `scripts/run_v2.py report`, pass `--annotations outputs/review` with reviewed CSVs covering the evaluated split. The single-dataset `scripts/evaluate.py` command accepts one reviewed CSV. Omit sheets with no reviewed rows for that split. The real head predicts six classes and visibility. Report macro-F1 and visibility MAE on reviewed frames separately.
 4. For semantic labels on the original detection images, use a polygon annotation tool such as CVAT. Export native-resolution single-channel PNGs with background 0, project ID plus 1 for each class, and 255 for ignored pixels. Put relative paths in `mask_path`. Replace `--fmb-root` with `--semantic-masks --annotations outputs/review`. These project masks have a different taxonomy from FMB.
+
+## Follow-up after the three-fold audit
+
+The first fold study found validation-only classes and extensive small-object misses. New training records full-split detection class counts by source in the configuration and checkpoint provenance. Evaluation keeps the original all-class metrics and adds `coverage_metrics` for classes represented in training and unseen classes. Empty groups have null AP. For older FLIR-only paired checkpoints, evaluation reconstructs training coverage from the current dataset and the stored fold, recording that origin. Other legacy checkpoints without coverage retain an unavailable status.
+
+Keep the seven development videos and frozen test split. A class occurring in only one video cannot appear in both training and validation while preserving video independence. Additional labeled videos are needed to measure supervised generalization for that class.
+
+The fold runner now accepts the same isolated changes as the ablation runner. Use a fresh directory because the source fingerprint has changed. On the GPU, compare synchronized geometry and P2 features against a new control with the same seed, input size and budget.
+
+```bash
+tmux new-session -d -s fold-improvements -c /workspace '
+set -e
+exec > outputs/fold-improvements.log 2>&1
+python3 -u scripts/run_v2.py folds   --variants control geometry p2   --seeds 42 --epochs 40   --output-dir outputs/study-small-objects
+'
+```
+
+This runs nine detection-only trials with early stopping and zero data-loader workers. Registration stays off for these variants. Review AP50, AP75, AP50–95, trained-class scores, class-specific recall and false positives before combining changes. Existing audit images should be checked for box correctness first. Improvements remain unmeasured until the GPU comparison completes.

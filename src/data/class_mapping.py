@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections import Counter
 from typing import Dict, Any
 
 import yaml
@@ -26,6 +27,17 @@ def canonical_classes(path: Path = CONFIG_PATH) -> Dict[int, str]:
 
 def source_classes(mapping: Dict[Any, Any]) -> list[int]:
     return sorted({int(value) for value in mapping.values()})
+
+
+def class_coverage(samples) -> dict:
+    """Count detection positives per source using the complete split metadata."""
+    counts = {}
+    for sample in samples:
+        source = counts.setdefault(sample.dataset, Counter())
+        if sample.has_boxes:
+            source.update(int(label) for label in sample.labels)
+    return {source: {str(c): counts.get(c, 0) for c in canonical_classes()}
+            for source, counts in sorted(counts.items())}
 
 
 def dataset_mapping(dataset: str, path: Path = CONFIG_PATH) -> Dict[Any, Any]:

@@ -14,6 +14,7 @@ import argparse
 import json
 import random
 from pathlib import Path
+from src.data.class_mapping import class_coverage
 
 import numpy as np
 import yaml
@@ -241,6 +242,13 @@ def main():
         return ds
 
     train_ds, val_ds = make_split("train"), make_split("val")
+    coverage = {split: class_coverage(dataset.samples)
+                for split, dataset in (("train", train_ds), ("val", val_ds))}
+    for source, counts in coverage["val"].items():
+        unseen = [c for c, count in counts.items()
+                  if count and not coverage["train"].get(source, {}).get(c, 0)]
+        if unseen:
+            print(f"[{source}] validation classes without source training positives: {unseen}")
     normalization = "by_bit_depth"
     shared_transformer = True
     weather_aware = args.exp in ("E5", "E6")
@@ -385,6 +393,7 @@ def main():
     elif synthetic_conditions:
         condition = "synthetic"
     config = dict(vars(args), lr_metric=lr_metric, selection_metric=selection,
+                  class_coverage=coverage,
                   split_counts=split_counts, thermal_normalization=normalization, shared_transformer=shared_transformer,
                   weather_aware=weather_aware,
                   segmentation_supervision="fmb" if args.fmb_root else "indexed_masks" if args.enable_seg_head else None,

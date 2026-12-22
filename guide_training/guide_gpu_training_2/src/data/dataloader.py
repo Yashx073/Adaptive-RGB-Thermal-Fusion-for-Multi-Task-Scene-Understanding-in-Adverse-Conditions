@@ -6,11 +6,27 @@ sanity runs and multi-GPU PyTorch DDP on Kaggle T4 x2.
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import math
 from typing import Dict, List, Optional
 
 import torch
 from torch.utils.data import DataLoader, DistributedSampler, RandomSampler, SequentialSampler, WeightedRandomSampler
+
+
+def iter_batches(loader, *, prefetch=False):
+    """Overlap CPU decoding with training without multiprocessing or shared memory."""
+    if not prefetch:
+        yield from loader
+        return
+
+    # One reader preserves sampler order and the transform's per-epoch RNG stream.
+    batches = iter(loader)
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        pending = reader.submit(next, batches, None)
+        while (batch := pending.result()) is not None:
+            pending = reader.submit(next, batches, None)
+            yield batch
 
 
 def _first_shape(batch: List[Dict], key: str, default_channels: int):

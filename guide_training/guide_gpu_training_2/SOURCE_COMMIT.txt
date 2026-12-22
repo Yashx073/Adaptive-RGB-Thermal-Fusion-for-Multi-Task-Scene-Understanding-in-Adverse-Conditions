@@ -1,4 +1,4 @@
-Canonical package source commit: 8ae2ea920f6beafd0c6724444e3333aab1991563
-Includes uncommitted class-coverage reporting and isolated fold comparisons.
-Source SHA-256: 0e5cf695015798f51d2209543cbba55c1a7cb7585ccef8489d62ba565fbb2b43
+Canonical package source commit: 22604a58300e5b91070e6ec676e5ae0dc77ec018
+Includes batch-size benchmarking, configurable accumulation, threaded prefetch and GPU speed reporting on this base.
+Source SHA-256: b11f5f9209c68db69fbc2582a6becdb40bbad354dcf5cfd346eb2a4de418e7cd
 Taxonomy version: flir-active-15-v1

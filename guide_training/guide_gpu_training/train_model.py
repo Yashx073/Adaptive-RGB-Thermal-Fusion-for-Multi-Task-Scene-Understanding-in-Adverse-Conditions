@@ -119,7 +119,7 @@ def main():
         value = getattr(args, field)
         if value is not None:
             command.extend(["--" + field.replace("_", "-"), str(value)])
-    for flag in ("align_flir", "geometric", "simulate_weather", "p2"):
+    for flag in ("align_flir", "geometric", "simulate_weather", "p2", "prefetch"):
         if getattr(args, flag):
             command.append("--" + flag.replace("_", "-"))
     if args.fmb_root:

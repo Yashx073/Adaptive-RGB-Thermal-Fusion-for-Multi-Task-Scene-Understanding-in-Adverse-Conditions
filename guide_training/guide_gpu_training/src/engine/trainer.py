@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Optional
 import torch
 from torch.amp import GradScaler
 from src.data.corruptions import CONDITIONS
+from src.data.dataloader import iter_batches
 from src.data.supervision import WEATHER, SIMULATED
 from src.engine.checkpoint import save_checkpoint, load_checkpoint, copy_checkpoint
 from src.metrics.detection_metrics import copy_detection_target, evaluate_detections
@@ -56,6 +57,7 @@ class Trainer:
         self.device = device
         self.output_dir = output_dir
         self.config = config
+        self.prefetch = config.get("prefetch", False)
         self.amp_enabled = torch.device(device).type == "cuda"
         self.scaler = scaler or GradScaler("cuda", init_scale=1024, enabled=self.amp_enabled)
         self.accum_steps = max(1, int(accum_steps))
@@ -193,8 +195,15 @@ class Trainer:
         self.model.train()
         running: Dict[str, float] = {}
         n = 0
+        samples = 0
+        measure_gpu = self.amp_enabled and rank() == 0
+        if measure_gpu:
+            torch.cuda.synchronize(self.device)
+            torch.cuda.reset_peak_memory_stats(self.device)
+            started = time.perf_counter()
         self.optimizer.zero_grad(set_to_none=True)
-        for i, batch in enumerate(self.train_loader):
+        for i, batch in enumerate(iter_batches(self.train_loader, prefetch=self.prefetch)):
+            samples += batch["batch_size"]
             batch = self._to_device(batch)
             with torch.autocast("cuda", enabled=self.amp_enabled):
                 out = self.model(batch.get("rgb"), batch.get("thermal"))
@@ -220,6 +229,14 @@ class Trainer:
             if rank() == 0 and self.log_every and i % self.log_every == 0:
                 print(f"  [epoch {epoch}] step {i}/{len(self.train_loader)} "
                       f"loss={float(loss_dict['loss'].detach()):.4f}")
+        if measure_gpu:
+            torch.cuda.synchronize(self.device)
+            seconds = time.perf_counter() - started
+            allocated = torch.cuda.max_memory_allocated(self.device) / 2**30
+            reserved = torch.cuda.max_memory_reserved(self.device) / 2**30
+            print(f"[train speed] epoch={epoch} samples={samples} seconds={seconds:.2f} "
+                  f"samples/s/GPU={samples / seconds:.2f} peak_allocated={allocated:.2f}GiB "
+                  f"peak_reserved={reserved:.2f}GiB", flush=True)
         if self.distributed:
             totals = torch.tensor([*running.values(), n], device=self.device, dtype=torch.float64)
             torch.distributed.all_reduce(totals)
@@ -234,7 +251,7 @@ class Trainer:
         head = getattr(self.model, "module", self.model).detection if self.select_by_ap else None
         n = 0
         with torch.no_grad():
-            for batch in self.val_loader:
+            for batch in iter_batches(self.val_loader, prefetch=self.prefetch):
                 batch = self._to_device(batch)
                 with torch.autocast("cuda", enabled=self.amp_enabled):
                     out = self.model(batch.get("rgb"), batch.get("thermal"))

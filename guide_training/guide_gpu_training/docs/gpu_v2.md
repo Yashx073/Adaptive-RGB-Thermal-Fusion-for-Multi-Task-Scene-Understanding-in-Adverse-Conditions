@@ -115,3 +115,33 @@ python3 -u scripts/run_v2.py folds   --variants control geometry p2   --seeds 42
 ```
 
 This runs nine detection-only trials with early stopping and zero data-loader workers. Registration stays off for these variants. Review AP50, AP75, AP50–95, trained-class scores, class-specific recall and false positives before combining changes. Existing audit images should be checked for box correctness first. Improvements remain unmeasured until the GPU comparison completes.
+
+## Tune batch size on the A4000
+
+Check which job owns the GPU before syncing code or benchmarking. An active study starts new Python processes from the checkout for each trial. Let it finish on its original revision. The second command refreshes every two seconds until Ctrl+C.
+
+```bash
+ps -eo pid,etime,args | grep -E '[s]cripts/(run_v2|train|evaluate|benchmark_batches)\.py'
+nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,power.draw --format=csv -l 2
+```
+
+On an idle GPU, sync the updated code and run the following from `/workspace`.
+
+```bash
+python3 -u scripts/benchmark_batches.py
+```
+
+The benchmark runs E6 with P2 on FLIR development fold 0 at 640 pixels. It uses random initialization, automatic mixed precision and zero loader workers. Each setting has a warm-up epoch followed by a timed epoch of 128 training pairs with eight scheduled optimizer updates. The two batch-2 runs isolate the effect of `--prefetch`, which prepares the next CPU batch in one thread during training and validation. This avoids multiprocessing in the 64 MiB shared-memory container. Larger trials use 4 × 4, 8 × 2 and 16 × 1. A CUDA memory error at a larger batch ends the sweep. Logs stay in `outputs/batch-benchmark-*/`. The script discards its temporary benchmark checkpoints. Use `--smoke-test` for a one-batch functional check.
+
+Compare `samples/s/GPU` across settings. This includes loading and training, excluding validation and checkpoint writing. Peak allocated and reserved GiB describe PyTorch memory. Check total usage with `nvidia-smi` and leave room for memory peaks. Retest for a different resolution, backbone or joint model. Accuracy requires validation on each fold.
+
+Use the fastest stable flags consistently across a **new** study. For example, if 8 × 2 wins and the small-object study is still pending, run
+
+```bash
+tmux new-session -d -s folds-b8 -c /workspace '
+python3 -u scripts/run_v2.py folds --variants control geometry p2 \
+  --seeds 42 --epochs 40 --batch-size 8 --accum-steps 2 --prefetch \
+  --output-dir outputs/study-small-objects-b8 > outputs/folds-b8.log 2>&1'
+```
+
+`folds`, `ablate` and `matched` default to 2 × 8 and lock batch size, accumulation and prefetch in `plan.json`. Repeat all flags when resuming or scoring the matched winners. Each configuration above processes 16 pairs per full optimizer update. BatchNorm statistics, loss normalization and the last partial group can vary with physical batch size. For `train_model.py`, include `--num-workers 0` when using `--prefetch`.

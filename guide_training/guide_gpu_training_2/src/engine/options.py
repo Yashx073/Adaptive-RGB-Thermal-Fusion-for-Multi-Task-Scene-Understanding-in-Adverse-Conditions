@@ -2,6 +2,8 @@
 
 
 def add_experiment_options(parser):
+    parser.add_argument("--prefetch", action="store_true",
+                        help="Prepare one batch ahead in a CPU thread during training and validation (requires --num-workers 0)")
     parser.add_argument("--backbone", choices=("resnet18", "resnet34", "resnet50"), default="resnet18")
     parser.add_argument("--flir-fold", type=int, choices=range(3), help="Development fold, keeping the FLIR test video fixed")
     parser.add_argument("--align-flir", action="store_true", help="Register thermal edges to RGB before fusion")

@@ -11,7 +11,7 @@ import torch
 
 from scripts import run_v2
 from src.data.base_dataset import Sample
-from src.data.dataloader import sampling_weights
+from src.data.dataloader import iter_batches, sampling_weights
 from src.data.flir_dataset import _sequence_aware_split, development_fold
 from src.data.fmb_dataset import FMBPairs
 from src.data.registration import estimate_registration, Registration
@@ -166,6 +166,12 @@ def test_study_holdout_only_scores_completed_validation_winners(tmp_path, monkey
     monkeypatch.setattr(sys, "argv", argv)
     run_v2.main()
     assert all("test" not in args and "--test-only" not in args for _, args in commands)
+    first = commands[0][1]
+    if stage == "matched":
+        assert first[first.index("--accum-steps") + 1] == 8
+    else:
+        assert "--accum-steps" not in first
+    assert "--prefetch" not in first
     commands.clear()
     monkeypatch.setattr(sys, "argv", argv + ["--split", "test"])
     run_v2.main()
@@ -219,12 +225,21 @@ def test_fold_runner_accepts_isolated_geometry_and_p2(tmp_path, monkeypatch):
             (out / "flir_val_metrics.json").write_text(json.dumps(result))
 
     monkeypatch.setattr(run_v2, "run", fake_run)
-    monkeypatch.setattr(sys, "argv", [
+    argv = [
         "run_v2", "folds", "--seeds", "42", "--variants", "control", "geometry", "p2",
-        "--output-dir", str(tmp_path)])
+        "--output-dir", str(tmp_path), "--batch-size", "8", "--accum-steps", "2", "--prefetch"]
+    monkeypatch.setattr(sys, "argv", argv)
     run_v2.main()
     training = [args for script, args in commands if script == "train"]
     assert len(training) == 9
+    for script, args in commands:
+        assert args[args.index("--batch-size") + 1] == 8
+        assert args[args.index("--num-workers") + 1] == 0
+        if script == "train":
+            assert args[args.index("--accum-steps") + 1] == 2
+            assert "--prefetch" in args
+        else:
+            assert "--accum-steps" not in args and "--prefetch" not in args
     assert sum("--geometric" in args for args in training) == 3
     assert sum("--p2" in args for args in training) == 3
     assert all(not ("--p2" in args and "--geometric" in args) for args in training)
@@ -232,4 +247,20 @@ def test_fold_runner_accepts_isolated_geometry_and_p2(tmp_path, monkeypatch):
     assert {args[args.index("--flir-fold") + 1] for args in training} == {0, 1, 2}
     completed = len(commands)
     run_v2.main()
+    for changed in (argv[:-1], argv[:-2] + ["4", "--prefetch"]):
+        monkeypatch.setattr(sys, "argv", changed)
+        with pytest.raises(SystemExit):
+            run_v2.main()
     assert len(commands) == completed
+
+
+def test_prefetch_preserves_order_and_surfaces_reader_errors():
+    def batches():
+        yield from range(3)
+        raise ValueError("invalid thermal frame")
+
+    reader = iter_batches(batches(), prefetch=True)
+    assert [next(reader) for _ in range(3)] == [0, 1, 2]
+    with pytest.raises(ValueError, match="invalid thermal frame"):
+        next(reader)
+    assert list(iter_batches([], prefetch=True)) == []

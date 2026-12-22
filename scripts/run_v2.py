@@ -123,6 +123,8 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44])
     parser.add_argument("--input-size", type=int, default=640)
     parser.add_argument("--batch-size", type=int, default=2)
+    parser.add_argument("--accum-steps", type=int, help="Batches per optimizer update for folds, ablate and matched (default 8)")
+    parser.add_argument("--prefetch", action="store_true", help="Prepare the next batch in a CPU thread during training and validation")
     parser.add_argument("--smoke-test", action="store_true")
     parser.add_argument("--variants", nargs="+", help="Restrict a stage to named variants")
     parser.add_argument("--split", choices=("val", "test"), default="val")
@@ -130,6 +132,13 @@ def main():
     parser.add_argument("--fmb-root", default="outputs/FMB")
     parser.add_argument("--annotations", help="Directory with audited per-dataset labels for the report")
     args = parser.parse_args()
+    native_study = args.stage in ("folds", "ablate", "matched")
+    if not native_study and (args.accum_steps is not None or args.prefetch):
+        parser.error("--accum-steps and --prefetch apply to folds, ablate and matched")
+    if args.accum_steps is None:
+        args.accum_steps = 8
+    if min(args.batch_size, args.accum_steps) < 1:
+        parser.error("Batch size and accumulation steps must be positive")
     if args.stage == "report":
         if not .05 <= args.confidence <= 1:
             parser.error("Use confidence in [0.05, 1]")
@@ -160,10 +169,21 @@ def main():
     protocol = dict(stage=args.stage, source_sha256=source_fingerprint(), epochs=1 if args.smoke_test else args.epochs, seeds=args.seeds,
                     variants=variants, batch_size=args.batch_size, input_size=args.input_size,
                     smoke=args.smoke_test, split="val")
-    if plan.exists() and json.loads(plan.read_text()) != protocol:
-        parser.error("Changed protocol. Choose a new output directory.")
-    if not plan.exists():
+    if native_study:
+        protocol.update(accum_steps=args.accum_steps, prefetch=args.prefetch)
+    if plan.exists():
+        previous = json.loads(plan.read_text())
+        if native_study:
+            # Earlier plans always accumulated eight batches without threaded loading.
+            previous.setdefault("accum_steps", 8)
+            previous.setdefault("prefetch", False)
+        if previous != protocol:
+            parser.error("Changed protocol. Choose a new output directory.")
+    else:
         plan.write_text(json.dumps(protocol, indent=2))
+    if native_study and not testing:
+        print(f"Batch {args.batch_size} × {args.accum_steps} accumulation steps = "
+              f"{args.batch_size * args.accum_steps} pairs per full update, prefetch={args.prefetch}", flush=True)
     summary_dir = destination
     if testing:
         # Check all winners before evaluating any holdout frames.
@@ -199,8 +219,10 @@ def main():
                 elif not testing:
                     training = ["--exp", exp, "--dataset", "mixed" if mixed else "flir", "--paired-baselines",
                                 "--backbone-weights", "random" if args.smoke_test else "imagenet",
-                                "--fpn-channels", 128, "--accum-steps", 8, "--no-time-limit", "--dense-detection",
+                                "--fpn-channels", 128, "--accum-steps", args.accum_steps, "--no-time-limit", "--dense-detection",
                                 "--patience", 0 if args.stage == "matched" else 12, *CHANGES.get(variant, [])]
+                    if args.prefetch:
+                        training.append("--prefetch")
                     if fold is not None:
                         training.extend(["--flir-fold", fold])
                     if not (trial / "trained.json").exists():

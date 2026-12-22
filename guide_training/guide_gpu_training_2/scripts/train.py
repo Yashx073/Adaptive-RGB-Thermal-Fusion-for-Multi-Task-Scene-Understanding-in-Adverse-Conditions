@@ -154,6 +154,8 @@ def main():
         ap.error("--patience must be nonnegative")
     if args.num_workers < 0:
         ap.error("--num-workers must be nonnegative")
+    if args.prefetch and args.num_workers:
+        ap.error("--prefetch requires --num-workers 0")
 
     if args.init_checkpoint and args.resume:
         ap.error("Choose either --init-checkpoint or --resume")

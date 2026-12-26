@@ -1,4 +1,4 @@
-Canonical package source commit: 654c503ff0bdb1b0539cf7cac67da23943c32f8e
-Includes local changes on this base for pretrained YOLO11s detection and FLIR development folds.
-Source SHA-256: 28d11a11d8fbc49c828751cb4dfcb86fc0bbc241282e6169cd91669e5b24b881
+Canonical package source commit: 3a8a0ab43eec31f707f2d84e8da95a178131eb7b
+Includes the YOLO device initialization fix on this base.
+Source SHA-256: 796dc45d67515d2325a07fdab7c142c13cf45f5cbd8b861a0f6e3609d2f23870
 Taxonomy version: flir-active-15-v1

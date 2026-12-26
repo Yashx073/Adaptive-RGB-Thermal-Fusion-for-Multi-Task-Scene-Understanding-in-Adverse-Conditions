@@ -266,6 +266,31 @@ def test_prefetch_preserves_order_and_surfaces_reader_errors():
     assert list(iter_batches([], prefetch=True)) == []
 
 
+def test_yolo_stride_probe_uses_requested_device(monkeypatch, tmp_path):
+    pytest.importorskip("ultralytics")
+    from scripts import compare_detectors
+    from src.models import comparison
+
+    # The meta device lets CPU-only hosts check placement before the first convolution.
+    class ProbeReached(Exception):
+        pass
+
+    def check_probe(detector, image):
+        assert image.device.type == "meta"
+        assert next(detector.parameters()).device == image.device
+        raise ProbeReached
+
+    monkeypatch.setattr(comparison.DetectionModel, "forward", check_probe)
+    monkeypatch.setattr(sys, "argv", [
+        "compare_detectors", "--method", "yolo-rgb", "--device", "meta",
+        "--output-dir", str(tmp_path), "--validation-only",
+    ])
+    original = torch.empty(0).device
+    with pytest.raises(ProbeReached):
+        compare_detectors.main()
+    assert torch.empty(0).device == original
+
+
 def test_yolo11s_transfers_both_modalities_and_replaces_coco_classes(monkeypatch, tmp_path):
     pytest.importorskip("ultralytics")
     from src.models import comparison

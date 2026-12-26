@@ -88,7 +88,12 @@ def main():
     if (args.flir_fold is not None or yolo11s) and not args.test_only:
         args.validation_only = True
 
-    model = ComparisonDetector(args.method, yolo11s=yolo11s, weights=weights).to(args.device)
+    # YOLO probes its detection strides with a forward pass inside __init__.
+    # A later .to(cuda) leaves that convolution on the container's CPU BLAS.
+    init_device = args.device if args.method.startswith("yolo-") else "cpu"
+    with torch.device(init_device):
+        model = ComparisonDetector(args.method, yolo11s=yolo11s, weights=weights)
+    model = model.to(args.device)
     print(f"Detector: {model.backbone}, method: {args.method}, FLIR classes: 15", flush=True)
     loaders = {}
     report_split = "val" if args.validation_only else "test"

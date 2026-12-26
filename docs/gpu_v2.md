@@ -55,10 +55,10 @@ python3 scripts/run_v2.py references --seeds 42 43 44 --epochs 40 --output-dir o
 
 ### Pretrained YOLO11s detection on paired FLIR
 
-Use the [official YOLO11s COCO detection file](https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s.pt) at `outputs/weights/yolo11s.pt`. This one-batch check uses the A4000 container's process-local workaround for the NVBLAS startup error.
+Use the [official YOLO11s COCO detection file](https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s.pt) at `outputs/weights/yolo11s.pt`. Ultralytics runs a forward pass during construction to measure detection strides. With `--device cuda`, the comparison script runs that pass on the GPU to avoid the A4000 container's NVBLAS error during CPU convolution. The command below enables Python fault traces for startup diagnostics.
 
 ```bash
-env -u LD_PRELOAD python3 -u scripts/compare_detectors.py \
+env -u LD_PRELOAD python3 -u -X faulthandler scripts/compare_detectors.py \
   --method yolo-rgb --yolo11s-weights outputs/weights/yolo11s.pt \
   --flir-fold 1 --validation-only --seed 42 --input-size 640 \
   --batch-size 2 --num-workers 0 --device cuda --epochs 1 --max-batches 1 \

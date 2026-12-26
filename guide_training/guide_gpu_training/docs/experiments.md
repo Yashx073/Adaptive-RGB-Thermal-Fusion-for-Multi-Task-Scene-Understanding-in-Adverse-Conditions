@@ -14,7 +14,9 @@
 | yolo-late | Two independent YOLO11n detectors, supervised separately. Class-aware NMS merges decoded predictions. |
 | rtdetr | RGB RT-DETR-L on the same paired FLIR split. |
 
-The YOLO and RT-DETR comparisons initialize from architecture definitions and train from scratch. They use the project transforms, canonical classes and held-out detection evaluator. Run `python scripts/compare_detectors.py --help` for standalone settings or select a method in the notebook. E1/E2 training collections, image size, optimization settings, training budget, seed and the number of evaluated images must accompany reported comparisons.
+The default YOLO11n and RT-DETR comparisons train from scratch. They use the project transforms, canonical classes and held-out detection evaluator. Run `python scripts/compare_detectors.py --help` for standalone settings or select a method in the notebook. E1/E2 training collections, image size, optimization settings, training budget, seed and the number of evaluated images must accompany reported comparisons.
+
+The [pretrained comparison](gpu_v2.md#pretrained-yolo11s-detection-on-paired-flir) uses YOLO11s with COCO initialization and fresh 15-class output projections. It converts standardized RGB back to [0, 1] and maps thermal z-scores from −2 to +2 onto [0, 1] with clipping. The thermal stem sums the three pretrained input kernels. Early fusion initializes the thermal channel to zero. Mid fusion starts with two independent copies of the pretrained stem and a trainable equal average. Late fusion merges the RGB and thermal detections with class-aware NMS. Report the architecture and initialization for each run because the pretrained comparison changes both.
 
 ## Workstation multi-dataset protocol
 

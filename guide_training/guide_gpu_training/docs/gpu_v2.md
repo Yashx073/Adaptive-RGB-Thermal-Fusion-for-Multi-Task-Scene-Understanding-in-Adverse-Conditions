@@ -53,6 +53,22 @@ python3 scripts/run_v2.py references --seeds 42 43 44 --epochs 40 --output-dir o
 - `matched` runs E1 RGB, E2 thermal, E3 concatenation, E4 fixed fusion, E5 feature gates and E6 quality gates. All use paired FLIR, identical seed sets, initialization of common layers, 640 pixels, batch 2, accumulation 8, fixed epochs and best validation AP50. Registration is off for this comparison to keep the thermal control independent of RGB. Review mean and standard deviation across seeds. Compare E5 and E6 for the effect of quality cues.
 - `references` runs YOLO11n RGB, thermal, early, mid and late fusion plus RGB RT-DETR-L on paired FLIR. These external models use their own losses, random initialization and validation-loss selection. Their results provide separate references. These commands use validation only. Each stage locks the code fingerprint, seed set, input size and budget in `plan.json`.
 
+### Pretrained YOLO11s detection on paired FLIR
+
+Use the [official YOLO11s COCO detection file](https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11s.pt) at `outputs/weights/yolo11s.pt`. This one-batch check uses the A4000 container's process-local workaround for the NVBLAS startup error.
+
+```bash
+env -u LD_PRELOAD python3 -u scripts/compare_detectors.py \
+  --method yolo-rgb --yolo11s-weights outputs/weights/yolo11s.pt \
+  --flir-fold 1 --validation-only --seed 42 --input-size 640 \
+  --batch-size 2 --num-workers 0 --device cuda --epochs 1 --max-batches 1 \
+  --output-dir outputs/yolo11s-smoke
+```
+
+Fold 1 has 2,547 training pairs and 976 validation pairs. This check uses two of each. Read `yolo-rgb/train.csv` and `yolo-rgb/flir_val_metrics.json` in the chosen output folder. The 15-class detector selects the lowest validation loss. Development folds 0–2 always use validation. Use a distinct output directory per fold and training budget. For a full development run, remove `--max-batches 1` and set the epoch budget. To resume, pass `--resume` with the method's `checkpoints/last.pt` and the same training settings. The checkpoint carries its own weights.
+
+For the standard video split, `scripts/run_v2.py references` accepts the same `--yolo11s-weights` option for all five YOLO methods. Use a fresh study directory and repeat the option when scoring the frozen study. The runner records the official weights digest in `plan.json`. [Initialization and input scaling](experiments.md)
+
 ## 5. Train the candidate after reviewing validation
 
 This example combines candidate options. Remove any change that performs poorly across the development folds. Use the same command with `--resume` to recover from the last complete epoch. The launcher exports the best checkpoint after training. Keep the run directory for resume.

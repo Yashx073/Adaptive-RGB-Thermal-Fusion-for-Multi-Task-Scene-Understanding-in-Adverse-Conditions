@@ -1,4 +1,4 @@
-Canonical package source commit: 22604a58300e5b91070e6ec676e5ae0dc77ec018
-Includes batch-size benchmarking, configurable accumulation, threaded prefetch and GPU speed reporting on this base.
-Source SHA-256: b11f5f9209c68db69fbc2582a6becdb40bbad354dcf5cfd346eb2a4de418e7cd
+Canonical package source commit: 654c503ff0bdb1b0539cf7cac67da23943c32f8e
+Includes local changes on this base for pretrained YOLO11s detection and FLIR development folds.
+Source SHA-256: 28d11a11d8fbc49c828751cb4dfcb86fc0bbc241282e6169cd91669e5b24b881
 Taxonomy version: flir-active-15-v1

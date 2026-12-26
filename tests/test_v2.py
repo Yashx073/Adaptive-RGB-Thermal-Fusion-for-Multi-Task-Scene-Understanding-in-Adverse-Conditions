@@ -264,3 +264,44 @@ def test_prefetch_preserves_order_and_surfaces_reader_errors():
     with pytest.raises(ValueError, match="invalid thermal frame"):
         next(reader)
     assert list(iter_batches([], prefetch=True)) == []
+
+
+def test_yolo11s_transfers_both_modalities_and_replaces_coco_classes(monkeypatch, tmp_path):
+    pytest.importorskip("ultralytics")
+    from src.models import comparison
+
+    invalid = tmp_path / "wrong.pt"
+    invalid.write_bytes(b"invalid checkpoint")
+    with pytest.raises(ValueError, match="official YOLO11s"):
+        comparison.load_yolo11s(invalid)
+
+    # An offline 80-class fixture exercises shape matching without downloading weights.
+    source = comparison.DetectionModel("yolo11s.yaml", nc=80, verbose=False)
+    monkeypatch.setattr(comparison, "load_yolo11s", lambda path: source)
+    paired = comparison.ComparisonDetector("yolo-late", weights="fixture.pt")
+    rgb, thermal = paired.detectors
+    first = source.model[0].conv.weight
+    torch.testing.assert_close(rgb.model[0].conv.weight, first)
+    torch.testing.assert_close(thermal.model[0].conv.weight, first.sum(1, keepdim=True))
+    for branch in paired.detectors:
+        assert branch.model[-1].nc == 15
+        torch.testing.assert_close(branch.model[1].conv.weight, source.model[1].conv.weight)
+    images = paired.inputs(torch.zeros(1, 3, 1, 3), torch.tensor([[[[-2., 0., 2.]]]]))
+    torch.testing.assert_close(images[0], paired.rgb_mean.expand_as(images[0]))
+    torch.testing.assert_close(images[1], torch.tensor([[[[0., .5, 1.]]]]))
+
+
+def test_yolo11s_mid_fusion_starts_at_equal_weight(monkeypatch):
+    pytest.importorskip("ultralytics")
+    from src.models import comparison
+
+    source = comparison.DetectionModel("yolo11s.yaml", nc=80, verbose=False)
+    monkeypatch.setattr(comparison, "load_yolo11s", lambda path: source)
+    model = comparison.ComparisonDetector("yolo-mid", weights="fixture.pt").eval()
+    stem = model.detectors[0].model[2]
+    with torch.no_grad():
+        paired = torch.rand(2, 4, 64, 64)
+        rgb = stem.rgb(paired[:, :3])
+        thermal = stem.thermal(paired[:, 3:].expand(-1, 3, -1, -1))
+        torch.testing.assert_close(stem(paired), (rgb + thermal) / 2)
+    assert stem.rgb[0].conv.weight.data_ptr() != stem.thermal[0].conv.weight.data_ptr()

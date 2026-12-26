@@ -127,11 +127,14 @@ def main():
     parser.add_argument("--prefetch", action="store_true", help="Prepare the next batch in a CPU thread during training and validation")
     parser.add_argument("--smoke-test", action="store_true")
     parser.add_argument("--variants", nargs="+", help="Restrict a stage to named variants")
+    parser.add_argument("--yolo11s-weights", type=Path, help="Use the official COCO yolo11s.pt in YOLO references")
     parser.add_argument("--split", choices=("val", "test"), default="val")
     parser.add_argument("--confidence", type=float, default=.05)
     parser.add_argument("--fmb-root", default="outputs/FMB")
     parser.add_argument("--annotations", help="Directory with audited per-dataset labels for the report")
     args = parser.parse_args()
+    if args.yolo11s_weights and args.stage != "references":
+        parser.error("--yolo11s-weights applies to the references stage")
     native_study = args.stage in ("folds", "ablate", "matched")
     if not native_study and (args.accum_steps is not None or args.prefetch):
         parser.error("--accum-steps and --prefetch apply to folds, ablate and matched")
@@ -171,6 +174,11 @@ def main():
                     smoke=args.smoke_test, split="val")
     if native_study:
         protocol.update(accum_steps=args.accum_steps, prefetch=args.prefetch)
+    if args.yolo11s_weights:
+        if not any(variant.startswith("yolo-") for variant in variants):
+            parser.error("--yolo11s-weights requires at least one YOLO variant")
+        from src.models.comparison import YOLO11S_SHA256
+        protocol["yolo11s_sha256"] = YOLO11S_SHA256
     if plan.exists():
         previous = json.loads(plan.read_text())
         if native_study:
@@ -215,6 +223,8 @@ def main():
                 if args.stage == "references":
                     if not (trial / f"flir_{args.split}_metrics.json").exists():
                         mode = "--test-only" if testing else "--validation-only"
+                        if args.yolo11s_weights and variant.startswith("yolo-"):
+                            common.extend(["--yolo11s-weights", args.yolo11s_weights])
                         run("compare_detectors", "--method", variant, mode, *common)
                 elif not testing:
                     training = ["--exp", exp, "--dataset", "mixed" if mixed else "flir", "--paired-baselines",
